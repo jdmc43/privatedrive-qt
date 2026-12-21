@@ -166,7 +166,14 @@ void Thumbnails::video(const QString &key, const Entry &entry) {
 }
 
 void Thumbnails::nextFilm() {
-	if (m_film || m_films.isEmpty()) return;
+	if (m_film) return;
+	if (m_films.isEmpty()) {
+		// The player goes once there's been no film for a moment: idle, it
+		// keeps its decoder and the frames decoded.
+		if (m_player) m_filmsDone->start(1500);
+		return;
+	}
+	if (m_filmsDone) m_filmsDone->stop();
 	m_film = std::make_unique<Film>(m_films.takeFirst());
 	// Forgotten meanwhile (its drive closed): skipped.
 	if (!m_pending.contains(m_film->key)) {
@@ -178,9 +185,18 @@ void Thumbnails::nextFilm() {
 		m_sink = new QVideoSink(this);
 		m_player->setVideoSink(m_sink);
 		m_player->setAudioOutput(nullptr); // no sound
-		m_filmTimeout = new QTimer(this);
-		m_filmTimeout->setSingleShot(true);
-		connect(m_filmTimeout, &QTimer::timeout, this, [this] { endFilm({}); });
+		if (!m_filmTimeout) {
+			m_filmTimeout = new QTimer(this);
+			m_filmTimeout->setSingleShot(true);
+			connect(m_filmTimeout, &QTimer::timeout, this, [this] { endFilm({}); });
+			m_filmsDone = new QTimer(this);
+			m_filmsDone->setSingleShot(true);
+			connect(m_filmsDone, &QTimer::timeout, this, [this] {
+				if (m_film || !m_films.isEmpty()) return;
+				delete std::exchange(m_player, nullptr);
+				delete std::exchange(m_sink, nullptr);
+			});
+		}
 		connect(m_player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus status) {
 			if (!m_film) return;
 			if (status == QMediaPlayer::InvalidMedia) return endFilm({});

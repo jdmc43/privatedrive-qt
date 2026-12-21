@@ -3,13 +3,17 @@
 #include <QApplication>
 #include <QFile>
 #include <QHash>
+#include <QIconEngine>
+#include <QImage>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
+#include <QPixmapCache>
 #include <QGuiApplication>
 #include <QStyleFactory>
 #include <QStyleHints>
+#include <QStyleOption>
 #include <QSvgRenderer>
 
 using namespace Theme;
@@ -236,11 +240,55 @@ QIcon Theme::glyph(const QString &name, const QColor &color, const QString &weig
 	return icon;
 }
 
+// A kind's icon, drawn at the size asked for and kept at that size alone
+// (in Qt's pixmap cache, which has a limit): its picture is 384 pixels
+// across, over half a megabyte for each kind kept whole.
+namespace {
+class KindIcon : public QIconEngine {
+public:
+	explicit KindIcon(const QString &file) : m_file(file) {}
+	QIconEngine *clone() const override { return new KindIcon(m_file); }
+	bool isNull() override { return false; }
+	QString key() const override { return QStringLiteral("KindIcon"); }
+	QSize actualSize(const QSize &size, QIcon::Mode, QIcon::State) override {
+		const int side = std::min({size.width(), size.height(), 384});
+		return {side, side};
+	}
+	QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override {
+		const QSize at = actualSize(size, mode, state);
+		if (at.isEmpty()) return {};
+		const QString key = QStringLiteral("kind:%1:%2:%3").arg(m_file).arg(at.width()).arg(int(mode));
+		QPixmap found;
+		if (QPixmapCache::find(key, &found)) return found;
+		const QImage whole(m_file);
+		found = QPixmap::fromImage(whole.scaled(at, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+		if (mode == QIcon::Disabled || mode == QIcon::Selected) {
+			QStyleOption option;
+			option.palette = QGuiApplication::palette();
+			found = QApplication::style()->generatedIconPixmap(mode, found, &option);
+		}
+		QPixmapCache::insert(key, found);
+		return found;
+	}
+	void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State state) override {
+		const qreal ratio = painter->device()->devicePixelRatio();
+		const QSize drawn = actualSize(rect.size(), mode, state);
+		QRect place(QPoint(), drawn);
+		place.moveCenter(rect.center());
+		painter->drawPixmap(place, pixmap(drawn * ratio, mode, state));
+	}
+
+private:
+	QString m_file;
+};
+} // namespace
+
 QIcon Theme::kind(const QString &name) {
 	static QHash<QString, QIcon> cache;
 	if (auto found = cache.constFind(name); found != cache.constEnd()) return *found;
-	QIcon icon(QStringLiteral(":/kinds/%1.webp").arg(name));
-	if (icon.isNull()) icon = QIcon(QStringLiteral(":/kinds/Document.webp"));
+	QString file = QStringLiteral(":/kinds/%1.webp").arg(name);
+	if (!QFile::exists(file)) file = QStringLiteral(":/kinds/Document.webp");
+	const QIcon icon(new KindIcon(file));
 	cache.insert(name, icon);
 	return icon;
 }

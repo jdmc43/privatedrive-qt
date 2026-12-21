@@ -593,6 +593,8 @@ func (d *Drives) serve(drive Drive, keys VaultKeys) (*Serving, error) {
 		"--addr", "unix://" + socket, "--htpasswd", "/dev/fd/3",
 		// Reads and writes stream through; nothing is buffered on disk.
 		"--vfs-cache-mode", "off", "--no-upload-spool",
+		// Buffers go back to the system once they're unused.
+		"--use-mmap",
 		"--cache-dir", filepath.Join(sessionDataDir, "rclone")}
 	args = append(args, listingFreshness(drive.Storage.Backend)...)
 	args = append(args, uploadTuning(drive.Storage.Backend)...)
@@ -963,7 +965,7 @@ func (d *Drives) mount(id string, keys VaultKeys) (map[string]any, error) {
 	args := []string{"--config", "/dev/stdin", "--rc", "--rc-addr", "unix://" + controlSocket, "--rc-htpasswd", "/dev/fd/4",
 		mountCommand, servedRemote(drive), mountPoint,
 		"--vfs-cache-mode", "full", "--vfs-cache-max-size", "1G", "--cache-dir", cacheDir,
-		"--vfs-write-back", "5s", "--vfs-cache-max-age", "0s", "--vfs-cache-poll-interval", "5s",
+		"--use-mmap", "--vfs-write-back", "5s", "--vfs-cache-max-age", "0s", "--vfs-cache-poll-interval", "5s",
 		"--dir-cache-time", "5s", "--volname", drive.Name, "--umask", "077", "--log-level", "NOTICE"}
 	if runtime.GOOS == "darwin" {
 		args = append(args, "--nfs-cache-type", "memory")

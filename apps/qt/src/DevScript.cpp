@@ -44,7 +44,8 @@
 //                                 note~text, nonote, status~text,
 //                                 view=list|icons, inspector=shown|hidden,
 //                                 preview=shown|hidden, sheet~text, nosheet,
-//                                 nopicture (Quick Preview holds none),
+//                                 nopicture, noplayer (Quick Preview
+//                                 holds none),
 //                                 menuitem=<title>, nomenuitem=<title> (in
 //                                 the open menu, or else the window's
 //                                 commands: its menus' and shortcuts),
@@ -842,6 +843,10 @@ bool MainWindow::check(const QString &what) {
 	} else if (key == "terminal" || key == "noterminal") {
 		actual = m_terminal->isVisible() ? m_terminal->view()->screenText().simplified() : QStringLiteral("(no terminal)");
 		pass = key == "noterminal" ? !m_terminal->isVisible() : m_terminal->isVisible() && actual.contains(value);
+	} else if (key == "noplayer") {
+		// Quick Preview's film player is gone (a moment after it closed).
+		actual = m_preview->holdsPlayer() ? "a player" : "none";
+		pass = !m_preview->holdsPlayer();
 	} else if (key == "nopicture") {
 		// Quick Preview holds no picture (once closed).
 		actual = m_preview->holdsPicture() ? "a picture" : "none";

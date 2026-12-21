@@ -233,6 +233,10 @@ Preview::Preview(Daemon *daemon, QWidget *parent) : QWidget(parent), m_daemon(da
 	connect(saveKey, &QShortcut::activated, this, [this] { save(false); });
 	// Zoom shows for PDFs and pictures only, whatever shows.
 	connect(m_stack, &QStackedWidget::currentChanged, this, [this] { showZoom(); });
+	m_playerDone = new QTimer(this);
+	m_playerDone->setSingleShot(true);
+	m_playerDone->setInterval(1500);
+	connect(m_playerDone, &QTimer::timeout, this, &Preview::dropPlayer);
 	m_pdfDocument = new QPdfDocument(this);
 	m_pdf = new QPdfView;
 	m_pdf->setDocument(m_pdfDocument);
@@ -327,8 +331,11 @@ void Preview::ensurePlayer() {
 	m_video->installEventFilter(this);
 	m_media->insertWidget(0, m_video, 1);
 	m_player = new QMediaPlayer(this);
-	m_audio = new QAudioOutput(this);
-	m_audio->setVolume(m_volume->value() / 100.0);
+	// Kept between players: it has the volume, and whether it's muted.
+	if (!m_audio) {
+		m_audio = new QAudioOutput(this);
+		m_audio->setVolume(m_volume->value() / 100.0);
+	}
 	m_player->setAudioOutput(m_audio);
 	m_player->setVideoOutput(m_video);
 	connect(m_player, &QMediaPlayer::playbackStateChanged, this, [this](QMediaPlayer::PlaybackState state) {
@@ -359,6 +366,16 @@ void Preview::stop() {
 	// The picture goes too: tens of megabytes, and from a drive a decrypted
 	// copy, otherwise kept until the next picture.
 	static_cast<ImageView *>(m_image)->setImage({});
+	if (m_player) m_playerDone->start();
+}
+
+// The player goes a moment after its film or song does, unless another
+// starts by then. Idle, it keeps its decoder, the frames decoded and the
+// video's own buffers on the screen: over 100 MB for a 1080p film.
+void Preview::dropPlayer() {
+	if (!m_player || m_device || !m_player->source().isEmpty()) return;
+	delete std::exchange(m_player, nullptr);
+	delete std::exchange(m_video, nullptr);
 }
 
 void Preview::loadImage(const Entry &entry) {
@@ -711,6 +728,7 @@ void Preview::showPdf(const QByteArray &bytes, const QString &localPath) {
 }
 
 void Preview::showMedia(const Entry &entry, const std::optional<Vault::Access> &access) {
+	m_playerDone->stop();
 	ensurePlayer();
 	if (access) {
 		// Streamed from the drive in blocks (fetched ahead, in memory only;

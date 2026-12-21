@@ -70,6 +70,7 @@ private:
 	QMediaPlayer *m_player = nullptr;
 	QVideoSink *m_sink = nullptr;
 	QTimer *m_filmTimeout = nullptr;
+	QTimer *m_filmsDone = nullptr;
 
 	Daemon *m_daemon = nullptr;
 	QHash<QString, QPixmap> m_done;

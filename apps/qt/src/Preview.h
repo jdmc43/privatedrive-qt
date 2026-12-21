@@ -40,6 +40,7 @@ public:
 	// What it says about a file it can't show (empty while it shows one).
 	QString note() const;
 	bool holdsPicture() const;
+	bool holdsPlayer() const { return m_player; }
 	void stop();
 	// Whether a file shows here (pictures, films, music, text, PDFs).
 	static bool shows(const Entry &entry);
@@ -112,6 +113,8 @@ private:
 	bool m_saving = false;
 	bool m_crlf = false;
 	void ensurePlayer();
+	void dropPlayer();
+	QTimer *m_playerDone = nullptr;
 	QMediaPlayer *m_player = nullptr;
 	QAudioOutput *m_audio = nullptr;
 	RaisedButton *m_play = nullptr;

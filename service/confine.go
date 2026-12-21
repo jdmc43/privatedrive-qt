@@ -56,7 +56,9 @@ func chosenEnvironment() []string {
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
 		env = append(env, name+"="+sessionDataDir)
 	}
-	return env
+	// rclone's garbage collected at a quarter more than what's in use, not
+	// twice it: some 10 MB less for each drive, at no speed measured.
+	return append(env, "GOGC=25")
 }
 
 // rclone at `binary` with only the chosen environment, unsandboxed: for
