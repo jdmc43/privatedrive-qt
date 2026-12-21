@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+	<!-- PrivateDrive: an incognito hat and glasses on a dark squircle. -->
+	<defs>
+		<linearGradient id="face" x1="0" y1="0" x2="0" y2="1">
+			<stop offset="0" stop-color="#2a2b45"/>
+			<stop offset="1" stop-color="#0b0b15"/>
+		</linearGradient>
+		<radialGradient id="glow" cx="512" cy="700" r="420" gradientUnits="userSpaceOnUse">
+			<stop offset="0" stop-color="#2499ff" stop-opacity="0.28"/>
+			<stop offset="1" stop-color="#2499ff" stop-opacity="0"/>
+		</radialGradient>
+		<linearGradient id="lens" x1="0" y1="0" x2="0.4" y2="1">
+			<stop offset="0" stop-color="#57b0ff"/>
+			<stop offset="1" stop-color="#0a5fd6"/>
+		</linearGradient>
+		<linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+			<stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/>
+			<stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+		</linearGradient>
+		<mask id="band">
+			<rect width="1024" height="1024" fill="#fff"/>
+			<rect x="300" y="398" width="424" height="32" fill="#000"/>
+		</mask>
+	</defs>
+	<rect x="100" y="100" width="824" height="824" rx="186" fill="url(#face)"/>
+	<rect x="100" y="100" width="824" height="824" rx="186" fill="url(#glow)"/>
+	<rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+	<g transform="translate(0 -14)" fill="#f1f1f8">
+		<!-- crown, with its band cut out -->
+		<path mask="url(#band)" d="M360 478 L393 318 Q399 290 428 290 L468 290 Q492 290 512 305 Q532 290 556 290 L596 290 Q625 290 631 318 L664 478 Z"/>
+		<!-- brim -->
+		<ellipse cx="512" cy="500" rx="304" ry="42"/>
+		<!-- glasses -->
+		<circle cx="398" cy="664" r="104"/>
+		<circle cx="626" cy="664" r="104"/>
+		<path d="M486 650 Q512 622 538 650" fill="none" stroke="#f1f1f8" stroke-width="28" stroke-linecap="round"/>
+	</g>
+	<g transform="translate(0 -14)">
+		<circle cx="398" cy="664" r="78" fill="url(#lens)"/>
+		<circle cx="626" cy="664" r="78" fill="url(#lens)"/>
+		<path d="M352 632 Q372 600 410 596" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="14" stroke-linecap="round"/>
+		<path d="M580 632 Q600 600 638 596" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="14" stroke-linecap="round"/>
+	</g>
+</svg>

@@ -1,0 +1,59 @@
+# PrivateDrive's Rust code: what the service (Go, service/) runs beside it.
+# The drive terminal's shell (crates/vault-shell) is a workspace of its own:
+# its WebAssembly runtime's dependencies don't resolve with these.
+[workspace]
+resolver = "2"
+exclude = ["crates/vault-shell", "third_party"]
+members = [
+	"crates/containers-helper",
+	"crates/diskfs",
+	"crates/disks",
+	"crates/luks",
+	"crates/private-terminal",
+	"crates/vault-client",
+	"crates/veracrypt",
+]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/jdmc43/privatedrive-qt"
+rust-version = "1.95"
+
+[workspace.dependencies]
+axum                = "0.7.9"
+base64              = "0.22.1"
+chrono              = "0.4.39"
+serde               = "1.0.216"
+serde_json          = "1.0.133"
+tempfile            = "3.14.0"
+thiserror           = "2.0.8"
+zeroize             = "1.8"
+
+[patch.crates-io]
+# fatfs 0.3.6 with "." and ".." written as plain entries (third_party/fatfs/PRIVATEDRIVE.md).
+fatfs = { path = "third_party/fatfs" }
+
+[profile.dev]
+debug = 0
+incremental = true
+opt-level = 0
+
+# Key derivation (500,000 HMAC rounds per hash) and XTS are generic code
+# compiled in these: unoptimized, opening a container took seconds.
+[profile.dev.package.sd-veracrypt]
+opt-level = 3
+
+[profile.dev.package.sd-luks]
+opt-level = 3
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# Optimize release builds
+[profile.release]
+codegen-units = 1        # Compile crates one after another so the compiler can optimize better
+lto           = true     # Enables link to optimizations
+opt-level     = "s"      # Optimize for binary size
+panic         = "unwind" # Sadly we need unwind to avoid unexpected crashes on third party crates
+strip         = true     # Remove debug symbols

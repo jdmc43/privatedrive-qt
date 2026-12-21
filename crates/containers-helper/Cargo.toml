@@ -1,0 +1,31 @@
+[package]
+name = "sd-containers"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Encrypted containers (VeraCrypt, LUKS) opened for PrivateDrive's service: decrypted and served in this process, nothing mounted"
+
+[[bin]]
+name = "sd-containers"
+path = "src/main.rs"
+
+[dependencies]
+axum = { workspace = true }
+base64 = { workspace = true }
+bytes = "1.7"
+chrono = { workspace = true }
+futures = "0.3"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
+percent-encoding = "2.3"
+rand = "0.8"
+sd-diskfs = { path = "../diskfs" }
+sd-disks = { path = "../disks" }
+sd-luks = { path = "../luks" }
+sd-veracrypt = { path = "../veracrypt" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = "1.0"
+sha2 = "=0.10.9"
+tokio = { version = "1.40", features = ["full"] }
+tracing = "0.1"
+uuid = { version = "1.11", features = ["serde", "v5"] }

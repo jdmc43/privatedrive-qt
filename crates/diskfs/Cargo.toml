@@ -1,0 +1,23 @@
+[package]
+name = "sd-diskfs"
+version = "0.1.0"
+description = "Filesystems inside encrypted containers (FAT, ext4), read and written in-process."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+# FAT 12/16/32 (third_party/fatfs: 0.3.6, patched).
+fatfs = "0.3"
+# ext2/3/4, journaled writes; MIT. Checked with e2fsck against mkfs.ext4
+# images (tests/ext4.rs). Pinned: a new release comes in by changing this.
+rust-fs-ext4 = "=0.8.0"
+# NTFS, read only; by a ReactOS developer, widely used. Pinned.
+ntfs = "=0.4.0"
+
+[dev-dependencies]
+fatfs = "0.3"
+sha2 = "0.10"
+tempfile = { workspace = true }

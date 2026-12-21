@@ -1,0 +1,44 @@
+[package]
+name = "sd-disks"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Partitions and disks that may hold LUKS or VeraCrypt volumes: listed and opened raw, without mounting"
+
+[dependencies]
+# Where a volume's bytes are: the trait LUKS and VeraCrypt volumes read from.
+sd-veracrypt = { path = "../veracrypt" }
+serde = { workspace = true, features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# diskutil's answers.
+plist = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# lsblk's answers.
+serde_json = { workspace = true }
+# udisks2, which hands over a disk with polkit's approval.
+tokio = { version = "1", features = ["rt"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+	"Win32_Foundation",
+	"Win32_Security",
+	"Win32_Storage_FileSystem",
+	"Win32_System_IO",
+	"Win32_System_Ioctl",
+	# ShellExecuteExW's structure has a registry key in it.
+	"Win32_System_Registry",
+	"Win32_System_Threading",
+	"Win32_UI_Shell",
+	"Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+sd-diskfs = { path = "../diskfs" }
+sd-luks = { path = "../luks" }
+tempfile = { workspace = true }

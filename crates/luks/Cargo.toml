@@ -1,0 +1,35 @@
+[package]
+name = "sd-luks"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Opens LUKS1 and LUKS2 volumes in-process: reads and writes their decrypted bytes, nothing mounted"
+
+[dependencies]
+# Pinned with sd-veracrypt to the cipher 0.4 / digest 0.10 generation.
+aes = "=0.8.4"
+# Lanes in parallel, as cryptsetup does: a default LUKS2 keyslot (Argon2id,
+# 4 lanes, 1 GiB) opens in 2 s instead of 7. The pre-release that fits the
+# digest 0.11 pre-release iroh pins; 0.6.0 itself needs digest 0.11.0.
+argon2 = { version = "=0.6.0-rc.1", default-features = false, features = ["alloc", "parallel"] }
+base64 = { workspace = true }
+cipher = "0.4"
+digest = "0.10"
+pbkdf2 = { version = "=0.12.2", features = ["hmac"] }
+# Where a volume's bytes are: the same source trait as VeraCrypt volumes.
+sd-veracrypt = { path = "../veracrypt" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+serpent = "=0.5.1"
+sha1 = "=0.10.6"
+sha2 = "=0.10.9"
+thiserror = { workspace = true }
+twofish = "=0.7.1"
+whirlpool = "=0.10.4"
+zeroize = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+sd-diskfs = { path = "../diskfs" }
+sha2 = "=0.10.9"
+xz2 = "0.1"

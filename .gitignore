@@ -1,0 +1,17 @@
+# Builds
+/target/
+**/target/
+/service/sd-daemon*
+
+# Machine-local signing identity (scripts/privatedrive/dev-sign.sh)
+/scripts/privatedrive/.dev-signing
+
+# Editors and systems
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+
+# Generated per machine
+/.cargo/config.toml

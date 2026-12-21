@@ -1,0 +1,21 @@
+[package]
+name = "sd-vault-client"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Reads and writes an opened PrivateDrive vault: WebDAV over its private Unix socket"
+
+[dependencies]
+bytes = "1.7"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+percent-encoding = "2.3"
+quick-xml = "0.38"
+# No TLS: the socket is local.
+reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+thiserror = "2"
+serde_json = { workspace = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["fs", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
+
+[dev-dependencies]

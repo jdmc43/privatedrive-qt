@@ -1,0 +1,4 @@
+[toolchain]
+# Pinned, so every build compiles the same way.
+channel = "1.97.1"
+components = ["rustfmt", "clippy"]

@@ -1,0 +1,556 @@
+diff --git a/rclone/cmd/serve/webdav/webdav.go b/rclone/cmd/serve/webdav/webdav.go
+index 376f1f3..e9e8adb 100644
+--- a/rclone/cmd/serve/webdav/webdav.go
++++ b/rclone/cmd/serve/webdav/webdav.go
+@@ -48,6 +48,10 @@ var OptionsInfo = fs.Options{{
+ 	Name:    "disable_zip",
+ 	Default: false,
+ 	Help:    "Disable zip download of directories",
++}, {
++	Name:    "no_upload_spool",
++	Default: false,
++	Help:    "Stream sized WebDAV uploads; never spool an unknown upload to a temporary file",
+ }}.
+ 	Add(libhttp.ConfigInfo).
+ 	Add(libhttp.AuthConfigInfo).
+@@ -61,6 +65,7 @@ type Options struct {
+ 	EtagHash       string `config:"etag_hash"`
+ 	DisableDirList bool   `config:"disable_dir_list"`
+ 	DisableZip     bool   `config:"disable_zip"`
++	NoUploadSpool  bool   `config:"no_upload_spool"`
+ }
+ 
+ // Opt is options set by command line flags
+@@ -260,6 +265,9 @@ var _ webdav.FileSystem = (*WebDAV)(nil)
+ 
+ // Make a new WebDAV to serve the remote
+ func newWebDAV(ctx context.Context, f fs.Fs, opt *Options, vfsOpt *vfscommon.Options, proxyOpt *proxy.Options) (_ *WebDAV, err error) {
++	if opt.NoUploadSpool && vfsOpt.CacheMode != vfscommon.CacheModeOff {
++		return nil, fmt.Errorf("--no-upload-spool requires --vfs-cache-mode off")
++	}
+ 	w := &WebDAV{
+ 		f:            f,
+ 		ctx:          ctx,
+@@ -575,6 +583,26 @@ func (w *WebDAV) OpenFile(ctx context.Context, name string, flags int, perm os.F
+ 	return Handle{Handle: f, w: w, ctx: ctx}, nil
+ }
+ 
++// OpenUpload opens a WebDAV PUT or COPY destination with its size, if known.
++func (w *WebDAV) OpenUpload(ctx context.Context, name string, perm os.FileMode, size int64) (webdav.File, error) {
++	flags := os.O_RDWR | os.O_CREATE | os.O_TRUNC
++	if !w.opt.NoUploadSpool {
++		return w.OpenFile(ctx, name, flags, perm)
++	}
++	// A write-only handle, backed by the streaming writer with cache mode off.
++	file, err := w.OpenFile(ctx, name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
++	if err != nil {
++		return nil, err
++	}
++	writer, ok := file.(Handle).Handle.(*vfs.WriteFileHandle)
++	if !ok {
++		_ = file.Close()
++		return nil, fmt.Errorf("expected a streaming write handle")
++	}
++	writer.StreamUpload(ctx, size)
++	return file, nil
++}
++
+ // RemoveAll removes a file or a directory and its contents
+ func (w *WebDAV) RemoveAll(ctx context.Context, name string) (err error) {
+ 	// defer log.Trace(name, "")("err = %v", &err)
+@@ -625,6 +653,13 @@ type Handle struct {
+ }
+ 
+ // Readdir reads directory entries from the handle
++func (h Handle) CloseWithError(reason error) error {
++	if writer, ok := h.Handle.(*vfs.WriteFileHandle); ok {
++		return writer.CloseWithError(reason)
++	}
++	return h.Close()
++}
++
+ func (h Handle) Readdir(count int) (fis []os.FileInfo, err error) {
+ 	fis, err = h.Handle.Readdir(count)
+ 	if err != nil {
+diff --git a/rclone/fs/operations/copy.go b/rclone/fs/operations/copy.go
+index 8ff62d5..0336960 100644
+--- a/rclone/fs/operations/copy.go
++++ b/rclone/fs/operations/copy.go
+@@ -199,7 +199,7 @@ func (c *copy) rcat(ctx context.Context, in io.ReadCloser) (actionTaken string,
+ 	if !ok {
+ 		fsrc = nil
+ 	}
+-	newDst, err = rcatSrc(ctx, c.f, c.remoteForCopy, in, c.src.ModTime(ctx), meta, fsrc)
++	newDst, err = rcatSrc(ctx, c.f, c.remoteForCopy, in, c.src.ModTime(ctx), meta, fsrc, true)
+ 	if c.doUpdate {
+ 		actionTaken = "Copied (Rcat, replaced existing)"
+ 	} else {
+diff --git a/rclone/fs/operations/operations.go b/rclone/fs/operations/operations.go
+index 773fa68..22f633a 100644
+--- a/rclone/fs/operations/operations.go
++++ b/rclone/fs/operations/operations.go
+@@ -1402,7 +1402,13 @@ func catObject(ctx context.Context, o fs.Object, w io.Writer, offset, count int6
+ //
+ // in is closed at the end of the transfer
+ func Rcat(ctx context.Context, fdst fs.Fs, dstFileName string, in io.ReadCloser, modTime time.Time, meta fs.Metadata) (dst fs.Object, err error) {
+-	return rcatSrc(ctx, fdst, dstFileName, in, modTime, meta, nil)
++	return rcatSrc(ctx, fdst, dstFileName, in, modTime, meta, nil, true)
++}
++
++// RcatNoSpool is Rcat with a bounded in-memory fallback for remotes which
++// cannot stream an upload of unknown size.
++func RcatNoSpool(ctx context.Context, fdst fs.Fs, dstFileName string, in io.ReadCloser, modTime time.Time, meta fs.Metadata) (fs.Object, error) {
++	return rcatSrc(ctx, fdst, dstFileName, in, modTime, meta, nil, false)
+ }
+ 
+ // rcatSrc reads data from the Reader until EOF and uploads it to a file on remote
+@@ -1410,7 +1416,7 @@ func Rcat(ctx context.Context, fdst fs.Fs, dstFileName string, in io.ReadCloser,
+ // in is closed at the end of the transfer
+ //
+ // Pass in fsrc if known or nil if not
+-func rcatSrc(ctx context.Context, fdst fs.Fs, dstFileName string, in io.ReadCloser, modTime time.Time, meta fs.Metadata, fsrc fs.Fs) (dst fs.Object, err error) {
++func rcatSrc(ctx context.Context, fdst fs.Fs, dstFileName string, in io.ReadCloser, modTime time.Time, meta fs.Metadata, fsrc fs.Fs, allowSpool bool) (dst fs.Object, err error) {
+ 	if SkipDestructive(ctx, dstFileName, "upload from pipe") {
+ 		// prevents "broken pipe" errors
+ 		_, err = io.Copy(io.Discard, in)
+@@ -1456,7 +1462,13 @@ func rcatSrc(ctx context.Context, fdst fs.Fs, dstFileName string, in io.ReadClos
+ 	}
+ 
+ 	// Read the start of the input and check if it is small enough for direct upload
+-	buf := make([]byte, ci.StreamingUploadCutoff)
++	const maxUnknownUpload = 8 << 20
++	doPutStream := fdst.Features().PutStream
++	cutoff := ci.StreamingUploadCutoff
++	if !allowSpool && doPutStream == nil {
++		cutoff = min(cutoff, maxUnknownUpload)
++	}
++	buf := make([]byte, cutoff)
+ 	fileIsSmall := false
+ 	if n, err := io.ReadFull(trackingIn, buf); err == io.EOF || err == io.ErrUnexpectedEOF {
+ 		fileIsSmall = true
+@@ -1468,14 +1480,21 @@ func rcatSrc(ctx context.Context, fdst fs.Fs, dstFileName string, in io.ReadClos
+ 	// Read the data we have already read in buf and any further unread
+ 	streamIn = io.MultiReader(bytes.NewReader(buf), trackingIn)
+ 
+-	doPutStream := fdst.Features().PutStream
+-
+ 	// Upload the input
+ 	if fileIsSmall || doPutStream == nil {
+ 		var rs io.ReadSeeker
+ 		if fileIsSmall {
+ 			fs.DebugfCtx(ctx, fdst, "File to upload is small (%d bytes), uploading instead of streaming", len(buf))
+ 			rs = bytes.NewReader(buf)
++		} else if !allowSpool {
++			data, err := io.ReadAll(io.LimitReader(streamIn, maxUnknownUpload+1))
++			if err != nil {
++				return nil, err
++			}
++			if len(data) > maxUnknownUpload {
++				return nil, errors.New("upload needs a Content-Length: the remote requires a size and the in-memory limit is 8 MiB")
++			}
++			rs = bytes.NewReader(data)
+ 		} else {
+ 			fs.DebugfCtx(ctx, fdst, "Target remote doesn't support streaming uploads, creating temporary local FS to spool file")
+ 			spool, err := os.CreateTemp("", "rclone-spool")
+diff --git a/rclone/lib/http/htpasswd.go b/rclone/lib/http/htpasswd.go
+index 9afc281..c82fb89 100644
+--- a/rclone/lib/http/htpasswd.go
++++ b/rclone/lib/http/htpasswd.go
+@@ -197,6 +197,7 @@ func parseHtpasswd(name string, in io.Reader) (map[string]string, error) {
+ // it whenever it changes.
+ type htpasswdFile struct {
+ 	path    string
++	once    bool // read when made, never again (see newHtpasswdOnce)
+ 	mu      sync.Mutex
+ 	loaded  bool
+ 	modTime time.Time
+@@ -234,9 +235,41 @@ func (h *htpasswdFile) load(info os.FileInfo) {
+ 	h.users, h.decoy = users, decoyHash(best)
+ }
+ 
++// newHtpasswdOnce reads the users from path, an inherited descriptor
++// such as /dev/fd/3 (a pipe), when it is made and never again: there is
++// no file to change, and reading it again would find it empty. If it
++// can't be read there are no users, and every request is refused.
++func newHtpasswdOnce(path string) *htpasswdFile {
++	h := &htpasswdFile{path: path, once: true}
++	f, err := os.Open(path)
++	if err != nil {
++		fs.Errorf(nil, "Failed to read htpasswd: %v", err)
++		return h
++	}
++	defer func() { _ = f.Close() }()
++	users, err := parseHtpasswd(path, f)
++	if err != nil || len(users) == 0 {
++		fs.Errorf(nil, "Failed to read htpasswd %q: %v", path, err)
++		return h
++	}
++	best, bestCost := "", -1
++	for _, secret := range users {
++		if cost := hashCost(secret); cost > bestCost {
++			best, bestCost = secret, cost
++		}
++	}
++	h.loaded, h.users, h.decoy = true, users, decoyHash(best)
++	return h
++}
++
+ // lookup returns the hashed password for user, or "" if there isn't
+ // one, and the decoy hash.
+ func (h *htpasswdFile) lookup(user string) (secret, decoy string) {
++	if h.once {
++		h.mu.Lock()
++		defer h.mu.Unlock()
++		return h.users[user], h.decoy
++	}
+ 	info, err := os.Stat(h.path)
+ 	h.mu.Lock()
+ 	defer h.mu.Unlock()
+diff --git a/rclone/lib/http/htpasswd_test.go b/rclone/lib/http/htpasswd_test.go
+index 46d3de9..bce07fa 100644
+--- a/rclone/lib/http/htpasswd_test.go
++++ b/rclone/lib/http/htpasswd_test.go
+@@ -2,6 +2,7 @@ package http
+ 
+ import (
+ 	"bufio"
++	"fmt"
+ 	"os"
+ 	"path/filepath"
+ 	"runtime"
+@@ -11,6 +12,7 @@ import (
+ 
+ 	"github.com/stretchr/testify/assert"
+ 	"github.com/stretchr/testify/require"
++	"golang.org/x/crypto/bcrypt"
+ )
+ 
+ func TestMD5Crypt(t *testing.T) {
+@@ -165,3 +167,24 @@ func TestHtpasswdFileUnreadable(t *testing.T) {
+ 	require.NoError(t, os.Chmod(path, 0600))
+ 	assert.True(t, h.check("sha", "sha"))
+ }
++
++// An inherited descriptor is read once, when made: reading it again
++// (a pipe, now empty) would refuse everyone.
++func TestHtpasswdOnce(t *testing.T) {
++	r, w, err := os.Pipe()
++	require.NoError(t, err)
++	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
++	require.NoError(t, err)
++	_, err = w.Write([]byte("user:" + string(hash) + "\n"))
++	require.NoError(t, err)
++	require.NoError(t, w.Close())
++	h := newHtpasswdOnce(fmt.Sprintf("/dev/fd/%d", r.Fd()))
++	require.NoError(t, r.Close())
++	for range 3 {
++		assert.True(t, h.check("user", "secret"))
++		assert.False(t, h.check("user", "wrong"))
++		assert.False(t, h.check("other", "secret"))
++	}
++	empty := newHtpasswdOnce("/dev/fd/999")
++	assert.False(t, empty.check("user", "secret"))
++}
+diff --git a/rclone/lib/http/middleware.go b/rclone/lib/http/middleware.go
+index 8313390..8cf02ac 100644
+--- a/rclone/lib/http/middleware.go
++++ b/rclone/lib/http/middleware.go
+@@ -86,6 +86,9 @@ func MiddlewareAuthCertificateUser() Middleware {
+ // MiddlewareAuthHtpasswd instantiates middleware that authenticates against the passed htpasswd file
+ func MiddlewareAuthHtpasswd(path, realm string) Middleware {
+ 	fs.Infof(nil, "Using %q as htpasswd storage", path)
++	if strings.HasPrefix(path, "/dev/fd/") {
++		return basicAuth(realm, newHtpasswdOnce(path).check)
++	}
+ 	h := &htpasswdFile{path: path}
+ 	return basicAuth(realm, h.check)
+ }
+diff --git a/rclone/rclone.go b/rclone/rclone.go
+index 74fde16..d63b235 100644
+--- a/rclone/rclone.go
++++ b/rclone/rclone.go
+@@ -4,6 +4,11 @@
+ package main
+ 
+ import (
++	"io"
++	"os"
++	"strconv"
++	"syscall"
++
+ 	_ "github.com/rclone/rclone/backend/all" // import all backends
+ 	"github.com/rclone/rclone/cmd"
+ 	_ "github.com/rclone/rclone/cmd/all"    // import all commands
+@@ -11,5 +16,26 @@ import (
+ )
+ 
+ func main() {
++	lifeline()
+ 	cmd.Main()
+ }
++
++// lifeline ends rclone when the program that started it ends, however
++// it ends: PRIVATEDRIVE_LIFELINE_FD names an inherited pipe whose other
++// end that program holds and never writes. When it closes, rclone stops
++// as on SIGTERM, unmounting what it mounted, rather than keep serving
++// with no one to answer to.
++func lifeline() {
++	fd, err := strconv.Atoi(os.Getenv("PRIVATEDRIVE_LIFELINE_FD"))
++	if err != nil || fd < 3 {
++		return
++	}
++	pipe := os.NewFile(uintptr(fd), "lifeline")
++	if pipe == nil {
++		return
++	}
++	go func() {
++		_, _ = io.Copy(io.Discard, pipe)
++		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
++	}()
++}
+diff --git a/rclone/vfs/privatedrive_test.go b/rclone/vfs/privatedrive_test.go
+new file mode 100644
+index 0000000..45a803f
+--- /dev/null
++++ b/rclone/vfs/privatedrive_test.go
+@@ -0,0 +1,42 @@
++package vfs
++
++import (
++	"context"
++	"io"
++	"os"
++	"testing"
++	"time"
++
++	"github.com/rclone/rclone/fs"
++	"github.com/rclone/rclone/vfs/vfscommon"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// With PRIVATEDRIVE_FLUSH_ON_EXIT, what was written and still waits out
++// its write-back is uploaded before the VFS shuts down, not left in the
++// cache (which, in memory, would go with the process).
++func TestFlushOnExit(t *testing.T) {
++	opt := vfscommon.Opt
++	opt.CacheMode = vfscommon.CacheModeWrites
++	opt.WriteBack = fs.Duration(time.Hour)
++	r, vfs := newTestVFSOpt(t, &opt)
++	file, err := vfs.OpenFile("written.txt", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
++	require.NoError(t, err)
++	_, err = file.WriteString("written, not yet uploaded")
++	require.NoError(t, err)
++	require.NoError(t, file.Close())
++	_, err = r.Fremote.NewObject(context.Background(), "written.txt")
++	require.Error(t, err, "an hour's write-back: not uploaded yet")
++
++	t.Setenv("PRIVATEDRIVE_FLUSH_ON_EXIT", "30")
++	vfs.Shutdown()
++	object, err := r.Fremote.NewObject(context.Background(), "written.txt")
++	require.NoError(t, err)
++	in, err := object.Open(context.Background())
++	require.NoError(t, err)
++	body, err := io.ReadAll(in)
++	require.NoError(t, err)
++	_ = in.Close()
++	assert.Equal(t, "written, not yet uploaded", string(body))
++}
+diff --git a/rclone/vfs/vfs.go b/rclone/vfs/vfs.go
+index 6c0cb7d..a91fe9b 100644
+--- a/rclone/vfs/vfs.go
++++ b/rclone/vfs/vfs.go
+@@ -28,6 +28,7 @@ import (
+ 	"os"
+ 	"path"
+ 	"sort"
++	"strconv"
+ 	"strings"
+ 	"sync"
+ 	"sync/atomic"
+@@ -43,6 +44,7 @@ import (
+ 	"github.com/rclone/rclone/fs/rc"
+ 	"github.com/rclone/rclone/fs/walk"
+ 	"github.com/rclone/rclone/vfs/vfscache"
++	"github.com/rclone/rclone/vfs/vfscache/writeback"
+ 	"github.com/rclone/rclone/vfs/vfscommon"
+ )
+ 
+@@ -431,6 +433,7 @@ func (vfs *VFS) Shutdown() {
+ 	}
+ 	activeMu.Unlock()
+ 
++	vfs.flushOnExit()
+ 	vfs.shutdownCache()
+ 
+ 	// Cancel any background go routines
+@@ -1042,3 +1045,36 @@ func (vfs *VFS) isMetadataFile(name string) (rawName string, found bool) {
+ 	rawName, found = strings.CutSuffix(name, ext)
+ 	return rawName, found
+ }
++
++// flushOnExit sends what the cache still holds to upload before the VFS
++// shuts down, when PRIVATEDRIVE_FLUSH_ON_EXIT gives the seconds it may
++// take: a cache in memory (PrivateDrive's) is gone once rclone exits, so
++// files written and not yet uploaded would be lost rather than sent at
++// the next start. Uploads waiting out --vfs-write-back go now.
++func (vfs *VFS) flushOnExit() {
++	seconds, err := strconv.Atoi(os.Getenv("PRIVATEDRIVE_FLUSH_ON_EXIT"))
++	if err != nil || seconds <= 0 || vfs.cache == nil {
++		return
++	}
++	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
++	for {
++		for _, item := range vfs.cache.Queue()["queue"].([]writeback.QueueInfo) {
++			if !item.Uploading && item.Expiry > 0 {
++				_ = vfs.cache.QueueSetExpiry(item.ID, time.Now(), 0)
++			}
++		}
++		writers, _ := vfs.countInUse()
++		stats := vfs.cache.Stats()
++		inProgress, _ := stats["uploadsInProgress"].(int)
++		queued, _ := stats["uploadsQueued"].(int)
++		if writers == 0 && inProgress == 0 && queued == 0 {
++			fs.Logf(nil, "Uploaded everything written before exiting")
++			return
++		}
++		if time.Now().After(deadline) {
++			fs.Errorf(nil, "Exiting with %d uploads in progress and %d queued after %ds", inProgress, queued, seconds)
++			return
++		}
++		time.Sleep(100 * time.Millisecond)
++	}
++}
+diff --git a/rclone/vfs/write.go b/rclone/vfs/write.go
+index b370d14..edb8c56 100644
+--- a/rclone/vfs/write.go
++++ b/rclone/vfs/write.go
+@@ -26,6 +26,9 @@ type WriteFileHandle struct {
+ 	file        *File
+ 	ctx         context.Context    // the streaming upload runs under this
+ 	cancel      context.CancelFunc // fails the streaming upload, unblocking a stalled write
++	stopCancel  func() bool        // unregister the request cancellation hook once closed
++	noSpool     bool
++	size        int64 // expected length when noSpool is set; -1 when unknown
+ 	offset      int64
+ 	flags       int
+ 	closed      bool // set if handle has been closed
+@@ -57,6 +60,14 @@ func newWriteFileHandle(d *Dir, f *File, remote string, flags int) (*WriteFileHa
+ 	return fh, nil
+ }
+ 
++// StreamUpload configures a new write handle for a private WebDAV upload.
++// Call before making the handle available to the request's body writer.
++func (fh *WriteFileHandle) StreamUpload(ctx context.Context, size int64) {
++	fh.noSpool = true
++	fh.size = size
++	fh.stopCancel = context.AfterFunc(ctx, fh.cancel)
++}
++
+ // returns whether it is OK to truncate the file
+ func (fh *WriteFileHandle) safeToTruncate() bool {
+ 	return fh.truncated || fh.flags&os.O_TRUNC != 0 || !fh.file.exists()
+@@ -90,8 +101,16 @@ func (fh *WriteFileHandle) openPending() (err error) {
+ 			fh.result <- err
+ 		}()
+ 		defer vfscommon.RecoverPanic(fh.remote, &err)
+-		// NB Rcat deals with Stats.Transferring, etc.
+-		o, err = operations.Rcat(fh.ctx, fh.file.Fs(), fh.remote, pipeReader, time.Now(), nil)
++		// Rcat deals with Stats.Transferring, etc.
++		modTime := time.Now()
++		switch {
++		case fh.noSpool && fh.size >= 0:
++			o, err = operations.RcatSize(fh.ctx, fh.file.Fs(), fh.remote, pipeReader, fh.size, modTime, nil)
++		case fh.noSpool:
++			o, err = operations.RcatNoSpool(fh.ctx, fh.file.Fs(), fh.remote, pipeReader, modTime, nil)
++		default:
++			o, err = operations.Rcat(fh.ctx, fh.file.Fs(), fh.remote, pipeReader, modTime, nil)
++		}
+ 		if err != nil {
+ 			fs.Errorf(fh.remote, "WriteFileHandle.New Rcat failed: %v", err)
+ 		}
+@@ -218,6 +237,9 @@ func (fh *WriteFileHandle) closeWithError(reason error) (err error) {
+ 	fh.closed = true
+ 	// Release the upload context once the upload has finished
+ 	defer fh.cancel()
++	if fh.stopCancel != nil {
++		defer fh.stopCancel()
++	}
+ 	// leave writer open until file is transferred
+ 	defer func() {
+ 		fh.file.delWriter(fh)
+diff --git a/x-net/webdav/file.go b/x-net/webdav/file.go
+index b6f5edd..fa86c8a 100644
+--- a/x-net/webdav/file.go
++++ b/x-net/webdav/file.go
+@@ -663,6 +663,25 @@ func copyProps(dst, src File) error {
+ 	return err
+ }
+ 
++// Let a filesystem stream a known-size write without staging it first.
++func openUpload(ctx context.Context, fs FileSystem, name string, perm os.FileMode, size int64) (File, error) {
++	if uploader, ok := fs.(interface {
++		OpenUpload(context.Context, string, os.FileMode, int64) (File, error)
++	}); ok {
++		return uploader.OpenUpload(ctx, name, perm, size)
++	}
++	return fs.OpenFile(ctx, name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, perm)
++}
++
++func closeUpload(f File, copyErr error) error {
++	if copyErr != nil {
++		if aborter, ok := f.(interface{ CloseWithError(error) error }); ok {
++			return aborter.CloseWithError(copyErr)
++		}
++	}
++	return f.Close()
++}
++
+ // copyFiles copies files and/or directories from src to dst.
+ //
+ // See section 9.8.5 for when various HTTP status codes apply.
+@@ -730,7 +749,7 @@ func copyFiles(ctx context.Context, fs FileSystem, src, dst string, overwrite bo
+ 		}
+ 
+ 	} else {
+-		dstFile, err := fs.OpenFile(ctx, dst, os.O_RDWR|os.O_CREATE|os.O_TRUNC, srcPerm)
++		dstFile, err := openUpload(ctx, fs, dst, srcPerm, srcStat.Size())
+ 		if err != nil {
+ 			if os.IsNotExist(err) {
+ 				return http.StatusConflict, err
+@@ -739,8 +758,11 @@ func copyFiles(ctx context.Context, fs FileSystem, src, dst string, overwrite bo
+ 
+ 		}
+ 		_, copyErr := io.Copy(dstFile, srcFile)
+-		propsErr := copyProps(dstFile, srcFile)
+-		closeErr := dstFile.Close()
++		var propsErr error
++		if copyErr == nil {
++			propsErr = copyProps(dstFile, srcFile)
++		}
++		closeErr := closeUpload(dstFile, copyErr)
+ 		if copyErr != nil {
+ 			return http.StatusInternalServerError, copyErr
+ 		}
+diff --git a/x-net/webdav/webdav.go b/x-net/webdav/webdav.go
+index 6ba4f6c..202f998 100644
+--- a/x-net/webdav/webdav.go
++++ b/x-net/webdav/webdav.go
+@@ -284,7 +284,7 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request) (status int,
+ 	// comments in http.checkEtag.
+ 	ctx := r.Context()
+ 
+-	f, err := h.FileSystem.OpenFile(ctx, reqPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0666)
++	f, err := openUpload(ctx, h.FileSystem, reqPath, 0666, r.ContentLength)
+ 	if err != nil {
+ 		if os.IsNotExist(err) {
+ 			return http.StatusConflict, err
+@@ -293,7 +293,7 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request) (status int,
+ 	}
+ 	_, copyErr := io.Copy(f, r.Body)
+ 	fi, statErr := f.Stat()
+-	closeErr := f.Close()
++	closeErr := closeUpload(f, copyErr)
+ 	// TODO(rost): Returning 405 Method Not Allowed might not be appropriate.
+ 	if copyErr != nil {
+ 		return http.StatusMethodNotAllowed, copyErr

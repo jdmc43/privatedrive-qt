@@ -1,0 +1,20 @@
+PrivateDrive
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+PrivateDrive began as a fork of Spacedrive (https://github.com/spacedriveapp/spacedrive),
+Copyright 2026 Spacedrive Technology Inc., licensed under the Apache License,
+Version 2.0. The file-kind icons in apps/qt/icons/kinds come from Spacedrive.
+
+Included or bundled third-party work:
+
+- rclone (https://rclone.org), MIT License, bundled as a program and patched
+  (scripts/privatedrive/rclone-privatedrive.patch).
+- libvterm (apps/qt/third_party/libvterm), MIT License.
+- Phosphor Icons (apps/qt/icons/phosphor), MIT License, see its LICENSE.
+- The EFF Large Wordlist (apps/qt/data/effWordlist.ts), Electronic Frontier
+  Foundation, Creative Commons Attribution 3.0 United States.
+- fatfs (third_party/fatfs), MIT License, patched (see its PRIVATEDRIVE.md).
+- Qt (https://www.qt.io), LGPL 3, linked dynamically.
+- The private terminal's tools (vim, coreutils, ripgrep and others), under
+  their own licenses, listed with the terminal's resources.

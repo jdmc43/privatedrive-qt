@@ -1,0 +1,56 @@
+# PrivateDrive
+
+A file manager for your computer and your encrypted drives that keeps what it
+learns about your files to itself.
+
+- **Nothing on disk.** Listings, previews, thumbnails, settings and keys stay
+  in memory and go when PrivateDrive quits. It makes no data folder, no cache
+  and no log file; its only footprint is a private socket.
+- **Encrypted drives.** A drive is a folder on a disk, a server (SFTP, SSH,
+  WebDAV, S3) or a cloud drive (Google Drive, Dropbox) holding an
+  [rclone crypt](https://rclone.org/crypt/) vault: encrypted on your computer
+  before anything is stored. Its key or passphrase is never stored.
+  Opened, a drive is readable in PrivateDrive alone; Mount for Other Apps
+  shows it to every program, after a warning.
+- **Encrypted containers.** VeraCrypt volumes and LUKS volumes (files, disks
+  and partitions), decrypted inside PrivateDrive: nothing is mounted.
+- **No telemetry, no accounts, no AI.** PrivateDrive talks to the network only
+  for the storage you add.
+- **Kept from other apps.** Its windows are left out of screenshots and screen
+  sharing, and apps with accessibility access can't read them.
+
+See [PRIVACY.md](PRIVACY.md).
+
+## How it's made
+
+| Part | What it is |
+| --- | --- |
+| `apps/qt` | The app: Qt Widgets (C++). |
+| `service` | Its background service (Go): files, jobs, drives, containers, on a socket only the app reaches. |
+| `crates/containers-helper` | `sd-containers` (Rust): VeraCrypt and LUKS opened and served for the service. |
+| `crates/veracrypt`, `luks`, `diskfs`, `disks` | VeraCrypt and LUKS volumes, the filesystems inside them, and disks: in process, nothing mounted. |
+| `crates/private-terminal`, `vault-shell`, `vault-client` | The private terminal: a sandboxed shell for a folder, and a WebAssembly shell (bash, vim, coreutils) for a drive. |
+| `scripts/privatedrive` | Builds: rclone (patched: no temporary files, keys on pipes), the terminal's tools, signing, the release. |
+
+Drives are served by [rclone](https://rclone.org), bundled and patched
+(`scripts/privatedrive/rclone-privatedrive.patch`), run in a sandbox on macOS.
+
+## Building (macOS)
+
+Needs Xcode's command line tools, Rust (`rust-toolchain.toml`), Go 1.26 and
+Qt 6.9 or later.
+
+```sh
+scripts/privatedrive/dev-sidecars.sh          # the service, helpers, rclone, tools
+cmake -S apps/qt -B target/qt -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_PREFIX_PATH=$HOME/Qt/6.11.3/macos
+cmake --build target/qt
+open target/qt/privatedrive-qt.app
+apps/qt/tests/suite.sh                         # the app's checks
+scripts/privatedrive/build-qt-release.sh       # a signed app and disk image
+```
+
+## License
+
+Apache License 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+PrivateDrive began as a fork of [Spacedrive](https://github.com/spacedriveapp/spacedrive);
+its file-kind icons come from there.

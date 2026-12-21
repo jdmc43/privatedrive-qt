@@ -1,0 +1,38 @@
+[package]
+name = "sd-veracrypt"
+version = "0.1.0"
+description = "VeraCrypt volumes read and written in-process: header, ciphers and XTS, with nothing mounted."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+# The cryptography is pinned to exact versions, so a new release only comes
+# in by changing this file (Cargo.lock also checks each crate's checksum).
+# All RustCrypto, Apache-2.0/MIT, portable: AES uses the processor's AES
+# instructions (AES-NI, ARMv8) where present. The cipher 0.4 / digest 0.10
+# generation: sd-core's iroh pins a pre-release of the next one, whose
+# crypto-common can't sit beside the released crates.
+[dependencies]
+aes = "=0.8.4"
+blake2 = "=0.10.6"
+camellia = "=0.1.0"
+cipher = "0.4"
+crc32fast = "1.4"
+digest = "0.10"
+# The FAT filesystems inside volumes (third_party/fatfs: 0.3.6, patched).
+fatfs = "0.3"
+getrandom = "0.3"
+hmac = "=0.12.1"
+kuznyechik = "=0.8.2"
+serpent = "=0.5.1"
+sha2 = "=0.10.9"
+streebog = "=0.10.2"
+thiserror = { workspace = true }
+twofish = "=0.7.1"
+whirlpool = "=0.10.4"
+zeroize = { workspace = true }
+
+[dev-dependencies]
+pbkdf2 = { version = "=0.12.2", features = ["hmac"] }
+tempfile = { workspace = true }

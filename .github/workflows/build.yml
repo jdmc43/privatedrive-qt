@@ -1,0 +1,93 @@
+# Builds of PrivateDrive: for Fedora (x86_64), a folder with the app, its
+# service, its container helper and rclone, built against Fedora's own Qt.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fedora:
+    name: Fedora ${{ matrix.fedora }} (x86_64)
+    runs-on: ubuntu-24.04
+    container: fedora:${{ matrix.fedora }}
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora: ["42", "43"]
+    steps:
+      - name: Tools and Qt
+        run: |
+          dnf -y install git gcc gcc-c++ make cmake ninja-build pkgconf-pkg-config patch \
+            perl-Digest-SHA curl tar xz which findutils file \
+            qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtsvg-devel \
+            qt6-qtmultimedia-devel qt6-qtpdf-devel
+          rpm -q --qf '%{NAME} %{VERSION}\n' qt6-qtbase-devel
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.26.5"
+          cache: false
+
+      - name: Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Service (Go)
+        run: |
+          mkdir -p dist/privatedrive
+          cd service
+          go vet ./...
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../dist/privatedrive/sd-daemon .
+
+      - name: rclone (patched)
+        run: |
+          scripts/privatedrive/fetch-rclone.sh x86_64-unknown-linux-gnu
+          cp target/release/rclone-x86_64-unknown-linux-gnu dist/privatedrive/rclone
+
+      - name: Container helper (Rust)
+        run: |
+          cargo build --release --locked --bin sd-containers
+          cp target/release/sd-containers dist/privatedrive/
+
+      - name: App (Qt)
+        run: |
+          cmake -S apps/qt -B target/qt -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build target/qt
+          cp target/qt/privatedrive-qt dist/privatedrive/privatedrive
+
+      - name: Package
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          cp LICENSE NOTICE PRIVACY.md dist/privatedrive/
+          cat > dist/privatedrive/README.txt <<'TEXT'
+          PrivateDrive for Fedora (x86_64)
+
+          Needs Fedora's Qt 6 libraries:
+
+            sudo dnf install qt6-qtbase qt6-qtsvg qt6-qtmultimedia qt6-qtpdf
+
+          Then run ./privatedrive from this folder (its service, container
+          helper and rclone are found beside it).
+
+          Drives' settings go in your keyring (GNOME Keyring or KWallet,
+          through the Secret Service). The private terminal isn't available
+          on Linux yet.
+          TEXT
+          sed -i 's/^          //' dist/privatedrive/README.txt
+          file dist/privatedrive/*
+          tar -C dist -czf "privatedrive-$version-fedora${{ matrix.fedora }}-x86_64.tar.gz" privatedrive
+          echo "ARCHIVE=privatedrive-$version-fedora${{ matrix.fedora }}-x86_64.tar.gz" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error

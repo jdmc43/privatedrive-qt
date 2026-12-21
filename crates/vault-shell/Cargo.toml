@@ -1,0 +1,39 @@
+# The private terminal's shell: bash and tools as WebAssembly (WASIX), run
+# inside PrivateDrive with an opened drive as their file system.
+# Its own workspace and lock: wasmer's dependencies (bincode 2.0.1 among
+# them) don't resolve together with the main workspace's, and the app runs
+# it as a separate program anyway (a sidecar, see src/main.rs).
+[workspace]
+
+[package]
+name = "sd-vault-shell"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "sd-vault-shell"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+bytes = "1.7"
+futures = "0.3"
+sd-vault-client = { path = "../vault-client" }
+semver = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+wasmer = { version = "=7.5.0", default-features = false, features = ["sys", "cranelift"] }
+# No host file system or networking, no HTTP client or registry, no journal
+# files.
+wasmer-wasix = { version = "=0.705.0", default-features = false, features = ["sys-minimal", "sys-poll", "time", "logging"] }
+wasmer-config = "=0.705.0"
+virtual-fs = "=0.705.0"
+webc = "=12.0.1"
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+# examples/pack-webc.rs: packs vim at build time (build-wasm-vim.sh).
+wasmer-package = "=0.705.0"

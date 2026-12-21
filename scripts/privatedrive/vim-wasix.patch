@@ -1,0 +1,98 @@
+# vim for the private terminal on drives (WASIX), on top of the Mac build's
+# feature.h change; applied by build-wasm-vim.sh. See there for why.
+
+diff -ru a/src/fileio.c b/src/fileio.c
+--- a/src/fileio.c
++++ b/src/fileio.c
+@@ -25,7 +25,9 @@
+ #endif
+ 
+ // Is there any system that doesn't have access()?
+-#define USE_MCH_ACCESS
++// PrivateDrive: WASI files have no permission bits, so instead of
++// access() vim opens a file to learn whether it can write it.
++// #define USE_MCH_ACCESS
+ 
+ // Bitmask with 0x80 set in each byte of a long_u word, used to detect
+ // non-ASCII bytes (high bit set) in multiple bytes at once.
+diff -ru a/src/globals.h b/src/globals.h
+--- a/src/globals.h
++++ b/src/globals.h
+@@ -1168,7 +1168,7 @@
+ 				// TRUE when doing full-screen output
+ 				// otherwise only writing some messages
+ 
+-EXTERN int	restricted INIT(= FALSE);
++EXTERN int	restricted INIT(= TRUE);  // PrivateDrive: always restricted
+ 				// TRUE when started as "rvim"
+ EXTERN int	secure INIT(= FALSE);
+ 				// non-zero when only "safe" commands are
+diff -ru a/src/os_unix.c b/src/os_unix.c
+--- a/src/os_unix.c
++++ b/src/os_unix.c
+@@ -221,6 +221,44 @@
+ 
+ // volatile because it is used in signal handler sig_winch().
+ static volatile sig_atomic_t do_resize = FALSE;
++
++#ifndef HAVE_SELECT
++# include <poll.h>
++/*
++ * PrivateDrive (WASIX): vim waits for keys with poll() in short steps and,
++ * between them, asks the terminal for its size: a resize signal (SIGWINCH)
++ * doesn't reach vim's handler in this runtime, so a size that changed ends
++ * the wait as one would, and the caller redraws.
++ */
++    static int
++wasix_poll(struct pollfd *fds, nfds_t nfd, int towait)
++{
++    static int	seen_cols = -1;
++    static int	seen_rows = -1;
++
++    for (;;)
++    {
++	int		step = towait < 0 || towait > 100 ? 100 : towait;
++	int		ret = poll(fds, nfd, step);
++	struct winsize	ws;
++
++	if (ioctl(1, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 && ws.ws_row > 0)
++	{
++	    if (seen_cols >= 0
++		    && (ws.ws_col != seen_cols || ws.ws_row != seen_rows))
++		do_resize = TRUE;
++	    seen_cols = ws.ws_col;
++	    seen_rows = ws.ws_row;
++	}
++	if (ret != 0 || step == towait)
++	    return ret;
++	if (towait > 0)
++	    towait -= step;
++	if (do_resize)
++	    return 0;
++    }
++}
++#endif
+ // volatile because it is used in signal handler sig_tstp().
+ static volatile sig_atomic_t got_tstp = FALSE;
+ static char_u	*extra_shell_arg = NULL;
+@@ -6731,7 +6769,7 @@
+ 	if (interrupted != NULL)
+ 	    *interrupted = FALSE;
+ 
+-	ret = poll(fds, nfd, towait);
++	ret = wasix_poll(fds, nfd, towait);
+ 
+ 	result = ret > 0 && (fds[0].revents & POLLIN);
+ 	if (result == 0 && interrupted != NULL && ret > 0)
+diff -ru a/src/osdef1.h.in b/src/osdef1.h.in
+--- a/src/osdef1.h.in
++++ b/src/osdef1.h.in
+@@ -43,8 +43,6 @@
+ #endif
+ 
+ #if !defined(HAVE_SELECT)
+-struct pollfd;			/* for poll() */
+-extern int	poll(struct pollfd *, long, int);
+ #endif
+ 
+ #ifdef HAVE_MEMSET
