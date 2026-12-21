@@ -1,5 +1,6 @@
 #include "Protection.h"
 
+#include "Platform.h"
 #include "Theme.h"
 
 #include <QFontMetrics>
@@ -29,9 +30,10 @@ QString vaultPlace(const QJsonObject &drive) {
 Protection Protection::of(const QJsonObject &sdPath, const QJsonArray &drives, const QJsonArray &containers) {
 	Protection protection;
 	if (!sdPath.contains("Cloud")) {
-		protection.where = QObject::tr("This Mac");
-		protection.note = QObject::tr("A regular file on this Mac, outside any encrypted drive: stored as it is, "
-									  "readable by any app with access to your files.");
+		protection.where = Platform::thisComputer();
+		protection.note = QObject::tr("A regular file on %1, outside any encrypted drive: stored as it is, "
+									  "readable by any app with access to your files.")
+							  .arg(Platform::thisComputerInText());
 		return protection;
 	}
 	const QString id = sdPath.value("Cloud").toObject().value("identifier").toString();
@@ -46,8 +48,9 @@ Protection Protection::of(const QJsonObject &sdPath, const QJsonArray &drives, c
 								  ? QObject::tr("Stored as it is on that storage, not encrypted: anyone with access to "
 												"it can read it. PrivateDrive reads it over the connection, into its "
 												"memory only.")
-								  : QObject::tr("Not encrypted, and mounted for other apps: every app on this Mac can "
-												"read it until you unmount it.");
+								  : QObject::tr("Not encrypted, and mounted for other apps: every app on %1 can "
+												"read it until you unmount it.")
+										.arg(Platform::thisComputerInText());
 			return protection;
 		}
 		protection.encrypted = true;
@@ -58,8 +61,9 @@ Protection Protection::of(const QJsonObject &sdPath, const QJsonArray &drives, c
 		protection.note = drive.value("mounted_at").toString().isEmpty()
 							  ? QObject::tr("Stored encrypted: the storage holds only encrypted names and contents. "
 											"Shown here decrypted, in PrivateDrive's memory only; no other app sees it.")
-							  : QObject::tr("Stored encrypted, but mounted for other apps: every app on this Mac "
-											"can read it decrypted until you unmount it.");
+							  : QObject::tr("Stored encrypted, but mounted for other apps: every app on %1 "
+											"can read it decrypted until you unmount it.")
+									.arg(Platform::thisComputerInText());
 		return protection;
 	}
 	for (const QJsonValue &value : containers) {

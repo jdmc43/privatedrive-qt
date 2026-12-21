@@ -3,12 +3,63 @@
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QPointer>
 #include <QQueue>
 #include <QSet>
 
+#if defined(Q_OS_UNIX)
+#include <sys/stat.h>
+#endif
+#if defined(Q_OS_LINUX)
+#include <sys/vfs.h>
+#endif
+
 namespace {
+
+// Whether a folder is on the same file system as the search's start: a
+// search doesn't walk into another mounted file system (a drive mounted for
+// other apps, a network share, a phone), which would read it over its
+// connection, unless it starts there. On Linux a btrfs subvolume (Fedora's
+// home is one) is another device on the same disk, and walked.
+class FileSystem {
+public:
+	explicit FileSystem(const QString &top) : m_device(deviceOf(top)), m_btrfs(isBtrfs(top)) {}
+	bool holds(const QString &folder) const {
+#if defined(Q_OS_UNIX)
+		if (!m_device) return true;
+		const std::optional<dev_t> device = deviceOf(folder);
+		return !device || *device == *m_device || (m_btrfs && isBtrfs(folder));
+#else
+		Q_UNUSED(folder);
+		return true;
+#endif
+	}
+
+private:
+#if defined(Q_OS_UNIX)
+	static std::optional<dev_t> deviceOf(const QString &path) {
+		struct stat info {};
+		if (::stat(QFile::encodeName(path).constData(), &info) != 0) return std::nullopt;
+		return info.st_dev;
+	}
+	std::optional<dev_t> m_device;
+#else
+	static std::optional<int> deviceOf(const QString &) { return std::nullopt; }
+	std::optional<int> m_device;
+#endif
+	static bool isBtrfs(const QString &path) {
+#if defined(Q_OS_LINUX)
+		struct statfs info {};
+		return ::statfs(QFile::encodeName(path).constData(), &info) == 0 && info.f_type == 0x9123683E;
+#else
+		Q_UNUSED(path);
+		return false;
+#endif
+	}
+	bool m_btrfs;
+};
 
 // Folders that are one thing, not opened (apps, libraries, bundles).
 bool isPackageName(const QString &name) {
@@ -89,6 +140,7 @@ void DeepSearch::start(const QList<Root> &roots, const QString &text, bool hidde
 				const QJsonObject physical = root.sdPath.value("Physical").toObject();
 				const QString top = QDir::cleanPath(physical.value("path").toString());
 				QQueue<QString> folders{{top}};
+				const FileSystem here(top);
 				while (!folders.isEmpty() && !cancelled->load() && count < Limit) {
 					const QString folder = folders.dequeue();
 					QDir::Filters filters = QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System;
@@ -110,7 +162,7 @@ void DeepSearch::start(const QList<Root> &roots, const QString &text, bool hidde
 						entry.localPath = path;
 						entry.where = whereIn(root.label, relative == "." ? QString() : relative);
 						add(entry);
-						if (info.isDir() && !info.isSymLink() && !package) folders.enqueue(path);
+						if (info.isDir() && !info.isSymLink() && !package && here.holds(path)) folders.enqueue(path);
 					}
 				}
 			} else if (root.access) {

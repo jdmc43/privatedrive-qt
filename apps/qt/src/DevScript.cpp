@@ -44,6 +44,9 @@
 //                                 note~text, nonote, status~text,
 //                                 view=list|icons, inspector=shown|hidden,
 //                                 preview=shown|hidden, sheet~text, nosheet,
+//                                 menuitem=<title>, nomenuitem=<title> (in
+//                                 the open menu, or else the window's
+//                                 commands: its menus' and shortcuts),
 //                                 popup~text, file=<path>, nofile=<path>,
 //                                 inspected~text, theme=dark|light,
 //                                 enabled=<button>, disabled=<button>,
@@ -93,6 +96,7 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QClipboard>
 #include <QCheckBox>
 #include <QDateTime>
 #include <QDir>
@@ -442,7 +446,14 @@ bool MainWindow::scriptStep(const QString &step) {
 		const QString paths = arg.startsWith("drive:") ? arg.section(':', 2) : arg.section(':', 1);
 		auto *data = new QMimeData;
 		if (verb == "dropapp") {
+#if defined(Q_OS_MACOS)
 			data->setText(QStringLiteral("(from another app)"));
+#else
+			// Elsewhere a drop carries its own data: here, what's on the
+			// test's clipboard (the offscreen copy's own).
+			if (const QMimeData *board = QApplication::clipboard()->mimeData())
+				for (const QString &format : board->formats()) data->setData(format, board->data(format));
+#endif
 		} else {
 			QList<QUrl> urls;
 			for (const QString &path : paths.split('|', Qt::SkipEmptyParts)) urls << QUrl::fromLocalFile(expand(path));
@@ -830,6 +841,18 @@ bool MainWindow::check(const QString &what) {
 	} else if (key == "terminal" || key == "noterminal") {
 		actual = m_terminal->isVisible() ? m_terminal->view()->screenText().simplified() : QStringLiteral("(no terminal)");
 		pass = key == "noterminal" ? !m_terminal->isVisible() : m_terminal->isVisible() && actual.contains(value);
+	} else if (key == "menuitem" || key == "nomenuitem") {
+		QStringList titles;
+		std::function<void(const QList<QAction *> &)> collect = [&](const QList<QAction *> &actions) {
+			for (QAction *action : actions) {
+				if (!action->isSeparator() && action->isVisible()) titles << action->text().remove('&');
+				if (action->menu()) collect(action->menu()->actions());
+			}
+		};
+		if (auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) collect(menu->actions());
+		else collect(actions());
+		actual = titles.join(", ");
+		pass = titles.contains(value) == (key == "menuitem");
 	} else if (key == "sheet" || key == "nosheet") {
 		Sheet *sheet = openSheet();
 		actual = sheet ? textOf(sheet).simplified() : QStringLiteral("(no sheet)");

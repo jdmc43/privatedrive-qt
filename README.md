@@ -16,8 +16,8 @@ learns about your files to itself.
   and partitions), decrypted inside PrivateDrive: nothing is mounted.
 - **No telemetry, no accounts, no AI.** PrivateDrive talks to the network only
   for the storage you add.
-- **Kept from other apps.** Its windows are left out of screenshots and screen
-  sharing, and apps with accessibility access can't read them.
+- **Kept from other apps.** Apps with accessibility access can't read its
+  windows, and on macOS they're left out of screenshots and screen sharing.
 
 See [PRIVACY.md](PRIVACY.md).
 
@@ -29,7 +29,7 @@ See [PRIVACY.md](PRIVACY.md).
 | `service` | Its background service (Go): files, jobs, drives, containers, on a socket only the app reaches. |
 | `crates/containers-helper` | `sd-containers` (Rust): VeraCrypt and LUKS opened and served for the service. |
 | `crates/veracrypt`, `luks`, `diskfs`, `disks` | VeraCrypt and LUKS volumes, the filesystems inside them, and disks: in process, nothing mounted. |
-| `crates/private-terminal`, `vault-shell`, `vault-client` | The private terminal: a sandboxed shell for a folder, and a WebAssembly shell (bash, vim, coreutils) for a drive. |
+| `crates/private-terminal`, `vault-shell`, `vault-client` | The private terminal (macOS): a sandboxed shell for a folder, and a WebAssembly shell (bash, vim, coreutils) for a drive. |
 | `scripts/privatedrive` | Builds: rclone (patched: no temporary files, keys on pipes), the terminal's tools, signing, the release. |
 
 Drives are served by [rclone](https://rclone.org), bundled and patched
@@ -48,6 +48,23 @@ open target/qt/privatedrive-qt.app
 apps/qt/tests/suite.sh                         # the app's checks
 scripts/privatedrive/build-qt-release.sh       # a signed app and disk image
 ```
+
+## Building (Fedora)
+
+Needs Rust (`rust-toolchain.toml`), Go 1.26 and Fedora's Qt:
+
+```sh
+sudo dnf install gcc-c++ cmake ninja-build patch perl-Digest-SHA \
+  qt6-qtbase-devel qt6-qtsvg-devel qt6-qtmultimedia-devel qt6-qtpdf-devel
+scripts/privatedrive/build-linux.sh fedora     # dist/privatedrive and a tarball of it
+dist/privatedrive/privatedrive
+```
+
+Drives' settings go in your keyring (GNOME Keyring or KWallet). Mounting a
+drive for other apps needs `fuse3`. The private terminal is macOS's for now.
+The app's checks run in a throwaway container (they add a test drive to its
+keyring): `apps/qt/tests/linux-container.sh`, as in
+`.github/workflows/build.yml`.
 
 ## License
 

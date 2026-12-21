@@ -13,7 +13,8 @@ namespace {
 const QStringList &words() {
 	static const QStringList list = [] {
 		QFile file(QStringLiteral(":/eff_large_wordlist.txt"));
-		file.open(QIODevice::ReadOnly);
+		// Built into the app: it opens, or there are no words to offer.
+		if (!file.open(QIODevice::ReadOnly)) return QStringList();
 		return QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts);
 	}();
 	return list;

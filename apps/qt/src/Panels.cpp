@@ -1,6 +1,7 @@
 #include "Panels.h"
 
 #include "Drives.h"
+#include "Platform.h"
 #include "Theme.h"
 #include "Thumbnails.h"
 #include "Widgets.h"
@@ -147,8 +148,8 @@ void Sidebar::setDrives(const QJsonArray &drives, const QJsonArray &containers, 
 		if (!drive.value("encrypted").toBool(true)) {
 			// Another computer's files as they are: no lock to show.
 			item->setStatus(!mounted.isEmpty()
-								? tr("Not encrypted, mounted for other apps at %1: every app on this Mac can read its files.")
-									  .arg(mounted)
+								? tr("Not encrypted, mounted for other apps at %1: every app on %2 can read its files.")
+									  .arg(mounted, Platform::thisComputerInText())
 							: open ? tr("Not encrypted: %1, shown in PrivateDrive only.").arg(drive.value("location").toString())
 								   : tr("Not encrypted: %1. Click to connect.").arg(drive.value("location").toString()),
 							!open && mounted.isEmpty());
@@ -163,9 +164,9 @@ void Sidebar::setDrives(const QJsonArray &drives, const QJsonArray &containers, 
 		// The lock says what's decrypted: closed (nothing), open in
 		// PrivateDrive only, or mounted for every app.
 		item->setStatus(!mounted.isEmpty()
-							? tr("Encrypted drive, mounted for other apps at %1: every app on this Mac can read its files "
+							? tr("Encrypted drive, mounted for other apps at %1: every app on %2 can read its files "
 								 "decrypted until you unmount it.")
-								  .arg(mounted)
+								  .arg(mounted, Platform::thisComputerInText())
 						: open ? tr("Encrypted drive, open in PrivateDrive only: decrypted in its memory; no other program "
 									"can see it.")
 							   : tr("Encrypted drive, closed: stored encrypted at %1. Click to open it with its vault key.")
@@ -228,7 +229,7 @@ void Sidebar::setDrivesError(const QString &error) {
 	m_drivesNote->setProperty("error", !error.isEmpty());
 	if (error.isEmpty()) return;
 	m_drivesNote->setText(error.contains("keychain", Qt::CaseInsensitive)
-							  ? tr("The Keychain refused access to your drives. Allow it, then click to retry.")
+							  ? tr("%1 refused access to your drives. Allow it, then click to retry.").arg(Platform::keyring())
 							  : tr("Could not load drives. Click to retry."));
 	static_cast<SidebarItem *>(m_drivesNote)->setStatus(error, true);
 	m_drivesNote->show();
@@ -765,7 +766,7 @@ void TabStrip::mouseMoveEvent(QMouseEvent *event) {
 			if (tabRect(i).contains(at)) hover = i;
 	if (hover != m_hover) {
 		m_hover = hover;
-		setToolTip(hover == -3 ? tr("New tab (⌘T)") : hover == -2 ? tr("Close tab") : hover >= 0 ? m_titles.at(hover) : QString());
+		setToolTip(hover == -3 ? tr("New tab (%1)").arg(QKeySequence(Qt::CTRL | Qt::Key_T).toString(QKeySequence::NativeText)) : hover == -2 ? tr("Close tab") : hover >= 0 ? m_titles.at(hover) : QString());
 		update();
 	}
 }

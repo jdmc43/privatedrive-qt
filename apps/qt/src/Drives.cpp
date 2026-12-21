@@ -2,6 +2,7 @@
 
 #include "Daemon.h"
 #include "Passphrase.h"
+#include "Platform.h"
 #include "Rpc.h"
 #include "Theme.h"
 #include "Widgets.h"
@@ -228,8 +229,8 @@ const QList<Drives::Backend> &Drives::backends() {
 					 {"endpoint", QObject::tr("Endpoint"), QObject::tr("leave empty for AWS"), false, true},
 					 {"region", QObject::tr("Region"), {}, false, true}},
 					QObject::tr("Bucket and folder"), "my-bucket/vault"});
-		all.append({"local", QObject::tr("This Mac"), QObject::tr("A folder or attached disk"), "HDD", {},
-					QObject::tr("Folder"), "/Volumes/External/Vault"});
+		all.append({"local", Platform::thisComputer(), QObject::tr("A folder or attached disk"), "HDD", {},
+					QObject::tr("Folder"), Platform::exampleDiskFolder()});
 		return all;
 	}();
 	return list;
@@ -349,15 +350,16 @@ void AddDriveSheet::showPicker() {
 	modes->setSpacing(6);
 	auto *encrypted = choice(tr("Encrypted drive"), m_encrypted);
 	auto *plain = choice(tr("Files as they are"), !m_encrypted);
-	encrypted->setToolTip(tr("Files encrypted on this Mac before they're stored"));
+	encrypted->setToolTip(tr("Files encrypted on %1 before they're stored").arg(Platform::thisComputerInText()));
 	plain->setToolTip(tr("Another computer's files, a share or a bucket, shown without encrypting them"));
 	modes->addWidget(encrypted);
 	modes->addWidget(plain);
 	modes->addStretch();
 	column->addLayout(modes);
 	column->addWidget(caption(m_encrypted
-								  ? tr("Files are encrypted on this Mac before anything leaves it. The storage sees only "
+								  ? tr("Files are encrypted on %1 before anything leaves it. The storage sees only "
 									   "encrypted names and contents, sizes and dates; the key is never stored.")
+										.arg(Platform::thisComputerInText())
 								  : tr("Show another computer's files (its whole file system, or a folder), a NAS share or "
 									   "a bucket, as they are. PrivateDrive encrypts nothing here: anyone with access to "
 									   "that storage can read them.")));
@@ -383,7 +385,8 @@ void AddDriveSheet::showPicker() {
 	column->addLayout(grid);
 	if (!m_encrypted)
 		column->addWidget(caption(tr("Google Drive isn't offered here: PrivateDrive's access to it sees only the files "
-									 "PrivateDrive makes. Folders on this Mac are in the sidebar already.")));
+									 "PrivateDrive makes. Folders on %1 are in the sidebar already.")
+									  .arg(Platform::thisComputerInText())));
 	setContent(page);
 }
 

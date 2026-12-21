@@ -12,6 +12,11 @@
 #include <sys/resource.h>
 #include <unistd.h>
 #include <vector>
+#elif defined(Q_OS_LINUX)
+#include <QDir>
+#include <QFile>
+#include <unistd.h>
+#include <vector>
 #endif
 
 Budget &Budget::work() {
@@ -120,6 +125,51 @@ Memory::Footprint Memory::footprint(qint64 daemonPid) {
 			const pid_t child = children[size_t(i)];
 			if (child <= 0) continue;
 			if (child != pid_t(daemonPid)) {
+				const qint64 bytes = of(child);
+				if (bytes > 0) helpers += bytes;
+			}
+			pending.push_back(child);
+		}
+	}
+	out.helpers = helpers;
+#elif defined(Q_OS_LINUX)
+	// What each process alone holds in memory: its share of what it maps
+	// (Pss, from /proc/<pid>/smaps_rollup), which counts shared libraries
+	// once across processes rather than in each.
+	const auto of = [](qint64 pid) -> qint64 {
+		QFile file(QStringLiteral("/proc/%1/smaps_rollup").arg(pid));
+		if (!file.open(QIODevice::ReadOnly)) return -1;
+		for (const QByteArray &line : file.readAll().split('\n'))
+			if (line.startsWith("Pss:")) return line.mid(4).trimmed().split(' ').value(0).toLongLong() * 1024;
+		return -1;
+	};
+	// Children of a process, from each process's parent in /proc/<pid>/stat.
+	const auto childrenOf = [](qint64 parent) {
+		std::vector<qint64> found;
+		for (const QString &name : QDir(QStringLiteral("/proc")).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+			bool number = false;
+			const qint64 pid = name.toLongLong(&number);
+			if (!number) continue;
+			QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
+			if (!stat.open(QIODevice::ReadOnly)) continue;
+			// "pid (name) state ppid …": the name may hold spaces and
+			// parentheses, so fields count from its last ')'.
+			const QByteArray line = stat.readAll();
+			const QList<QByteArray> fields = line.mid(line.lastIndexOf(')') + 2).split(' ');
+			if (fields.size() > 1 && fields.at(1).toLongLong() == parent) found.push_back(pid);
+		}
+		return found;
+	};
+	out.app = of(getpid());
+	if (daemonPid <= 0) return out;
+	out.daemon = of(daemonPid);
+	qint64 helpers = 0;
+	std::vector<qint64> pending{getpid()};
+	while (!pending.empty()) {
+		const qint64 parent = pending.back();
+		pending.pop_back();
+		for (const qint64 child : childrenOf(parent)) {
+			if (child != daemonPid) {
 				const qint64 bytes = of(child);
 				if (bytes > 0) helpers += bytes;
 			}

@@ -13,6 +13,7 @@
 #include "Jobs.h"
 #include "Memory.h"
 #include "Panels.h"
+#include "Platform.h"
 #include "Preview.h"
 #include "Vault.h"
 #include "Rpc.h"
@@ -183,6 +184,45 @@ QString fileManagerName() {
 	return QObject::tr("File Explorer");
 #else
 	return QObject::tr("Files");
+#endif
+}
+
+// What mounting a drive for other apps shows, and to whom, on this system;
+// `decrypted` for an encrypted drive.
+QString mountWarning(bool decrypted) {
+#if defined(Q_OS_MACOS)
+	return decrypted ? QObject::tr("Mounting shows this drive’s files, decrypted, to every program on this Mac: Finder, "
+								   "Spotlight, Terminal and other apps, which can keep their own copies, thumbnails and "
+								   "recent-file lists. macOS reaches a mounted drive through a local connection without "
+								   "a password, so while it’s mounted a program in another account on this Mac could "
+								   "reach it too. PrivateDrive removes the drive’s folders from Finder’s Recent Folders "
+								   "and unmounts it when you unmount or quit; other apps’ records stay. An opened drive "
+								   "is readable in PrivateDrive alone.")
+					 : QObject::tr("Mounting shows this drive’s files to every program on this Mac: Finder, "
+								   "Spotlight, Terminal and other apps, which can keep their own copies, thumbnails "
+								   "and recent-file lists. macOS reaches a mounted drive through a local connection "
+								   "without a password, so while it’s mounted a program in another account on this "
+								   "Mac could reach it too. Opened, it’s readable in PrivateDrive alone.");
+#elif defined(Q_OS_LINUX)
+	// A FUSE mount without allow_other: its user's programs alone, not
+	// other accounts' (nor root's).
+	return decrypted ? QObject::tr("Mounting shows this drive’s files, decrypted, to every program you run: the file "
+								   "manager, desktop search, terminals and other apps, which can keep their own copies, "
+								   "thumbnails and recent-file lists. Other accounts on this computer can’t reach it. "
+								   "PrivateDrive unmounts it when you unmount or quit; other apps’ records stay. An "
+								   "opened drive is readable in PrivateDrive alone.")
+					 : QObject::tr("Mounting shows this drive’s files to every program you run: the file manager, "
+								   "desktop search, terminals and other apps, which can keep their own copies, "
+								   "thumbnails and recent-file lists. Other accounts on this computer can’t reach it. "
+								   "Opened, it’s readable in PrivateDrive alone.");
+#else
+	return decrypted ? QObject::tr("Mounting shows this drive’s files, decrypted, to every program on this PC, which can "
+								   "keep their own copies, thumbnails and recent-file lists. PrivateDrive unmounts it "
+								   "when you unmount or quit; other apps’ records stay. An opened drive is readable in "
+								   "PrivateDrive alone.")
+					 : QObject::tr("Mounting shows this drive’s files to every program on this PC, which can keep their "
+								   "own copies, thumbnails and recent-file lists. Opened, it’s readable in PrivateDrive "
+								   "alone.");
 #endif
 }
 
@@ -782,11 +822,7 @@ void MainWindow::unlock(const QString &driveId, const QString &name, bool mount)
 	// after the warning) straight away.
 	if (!driveNamed(driveId).value("encrypted").toBool(true)) {
 		if (mount && !Sheet::confirm(this, tr("Mount “%1” for other apps").arg(name),
-									 tr("Mounting shows this drive’s files to every program on this Mac: Finder, "
-										"Spotlight, Terminal and other apps, which can keep their own copies, thumbnails "
-										"and recent-file lists. macOS reaches a mounted drive through a local connection "
-										"without a password, so while it’s mounted a program in another account on this "
-										"Mac could reach it too. Opened, it’s readable in PrivateDrive alone."),
+									 mountWarning(false),
 									 tr("Mount"), false, glyph("warning", Color::warning, "fill")))
 			return;
 		notify(mount ? tr("Mounting “%1”…").arg(name) : tr("Connecting to “%1”…").arg(name));
@@ -805,13 +841,7 @@ void MainWindow::unlock(const QString &driveId, const QString &name, bool mount)
 		return;
 	}
 	auto *sheet = new Sheet(this, mount ? tr("Mount “%1” for other apps").arg(name) : tr("Open “%1”").arg(name),
-							mount ? tr("Mounting shows this drive’s files, decrypted, to every program on this Mac: Finder, "
-									   "Spotlight, Terminal and other apps, which can keep their own copies, thumbnails and "
-									   "recent-file lists. macOS reaches a mounted drive through a local connection without "
-									   "a password, so while it’s mounted a program in another account on this Mac could "
-									   "reach it too. PrivateDrive removes the drive’s folders from Finder’s Recent Folders "
-									   "and unmounts it when you unmount or quit; other apps’ records stay. An opened drive "
-									   "is readable in PrivateDrive alone.")
+							mount ? mountWarning(true)
 								  : tr("Enter the drive’s key or its passphrase. PrivateDrive keeps it in memory only, "
 									   "while the drive is open."),
 							mount ? tr("Mount") : tr("Open"), true, true);
@@ -1375,12 +1405,13 @@ void MainWindow::contextMenu(const QPoint &globalPos) {
 	{
 		// In the folder clicked, or the one open.
 		const QJsonObject where = selected.size() == 1 && selected.first().directory ? selected.first().sdPath : here();
-		menu.addAction(tr("Open in Private Terminal"), this, [this, where] { openTerminal(where); })->setEnabled(m_at >= 0);
+		if (TerminalPanel::available())
+			menu.addAction(tr("Open in Private Terminal"), this, [this, where] { openTerminal(where); })->setEnabled(m_at >= 0);
 	}
 	if (!selected.isEmpty()) {
 		if (!selected.first().localPath.isEmpty())
-			menu.addAction(tr("Show in Finder"), this, [selected] {
-				QProcess::startDetached("/usr/bin/open", {"-R", selected.first().localPath});
+			menu.addAction(tr("Show in %1").arg(fileManagerName()), this, [path = selected.first().localPath] {
+				reveal(path);
 			});
 		menu.addSeparator();
 		menu.addAction(inDrive(selected.first().sdPath) ? tr("Delete Permanently…") : tr("Move to Trash"), this,
@@ -1437,9 +1468,9 @@ bool MainWindow::transfer(const QList<QJsonObject> &sources, const QJsonObject &
 		!Sheet::confirm(this,
 						(moving ? tr("Move %1 out of the encrypted drive?") : tr("Copy %1 out of the encrypted drive?"))
 							.arg(items(leaving)),
-						toThisMac ? tr("They're in %1, stored encrypted. On this Mac they'll be stored decrypted, not "
+						toThisMac ? tr("They're in %1, stored encrypted. On %2 they'll be stored decrypted, not "
 									   "encrypted: any app that can read your files can read them.")
-										.arg(from)
+										.arg(from, Platform::thisComputerInText())
 								  : tr("They're in %1, stored encrypted. On %2 they'll be stored decrypted, not "
 									   "encrypted: anyone with access to it can read them.")
 										.arg(from, there.where),
@@ -1644,7 +1675,8 @@ void MainWindow::deleteSelected() {
 		const bool encrypted = Protection::of(selected.first().sdPath, m_drives, m_containers).encrypted;
 		if (!Sheet::confirm(this, tr("Delete %1 permanently?").arg(what),
 							encrypted ? tr("Files in an encrypted drive don’t go to the Trash: the Trash would keep them "
-										   "on this Mac, unencrypted. This can’t be undone.")
+										   "on %1, unencrypted. This can’t be undone.")
+											.arg(Platform::thisComputerInText())
 									  : tr("They’re deleted where they’re stored, not moved to the Trash. This can’t be "
 										   "undone."),
 							tr("Delete"), true, glyph("trash", Color::danger, "bold")))
@@ -1742,10 +1774,11 @@ void MainWindow::buildMenus() {
 			[this] { setShowHidden(!m_showHidden); });
 	command(view, tr("Show or Hide Inspector"), QKeySequence(Qt::CTRL | Qt::Key_I), [this] { toggleInspector(); });
 	command(view, tr("Jobs"), {}, [this] { m_sidebar->jobsButton()->click(); });
-	command(view, tr("Private Terminal"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_T), [this] {
-		if (m_terminal->isVisible()) return m_terminal->close();
-		if (m_at >= 0) openTerminal(here());
-	});
+	if (TerminalPanel::available())
+		command(view, tr("Private Terminal"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_T), [this] {
+			if (m_terminal->isVisible()) return m_terminal->close();
+			if (m_at >= 0) openTerminal(here());
+		});
 	view->addSeparator();
 	command(view, tr("Refresh"), QKeySequence(Qt::CTRL | Qt::Key_R), [this] { reload(); });
 
@@ -2013,7 +2046,8 @@ void MainWindow::showFolderMenu(const QPoint &at) {
 	menu.addAction(m_clipboard.isEmpty() ? tr("Paste") : tr("Paste %1").arg(items(m_clipboard.size())), this,
 				   &MainWindow::paste);
 	menu.addAction(tr("Refresh"), this, [this] { reload(); });
-	menu.addAction(tr("Open in Private Terminal"), this, [this] { openTerminal(here()); })->setEnabled(m_at >= 0);
+	if (TerminalPanel::available())
+		menu.addAction(tr("Open in Private Terminal"), this, [this] { openTerminal(here()); })->setEnabled(m_at >= 0);
 	const QJsonObject location = here();
 	if (location.contains("Physical")) {
 		menu.addSeparator();

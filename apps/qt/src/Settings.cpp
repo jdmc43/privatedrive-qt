@@ -1,5 +1,6 @@
 #include "Settings.h"
 
+#include "Platform.h"
 #include "Privacy.h"
 #include "Theme.h"
 #include "Widgets.h"
@@ -416,9 +417,10 @@ QWidget *SettingsWindow::privacy() {
 				capture),
 		section(tr("What's Encrypted"), tr("Where your files are stored encrypted, and where they're seen decrypted."),
 				{row(tr("Encrypted drives"),
-					 tr("Encrypted on this Mac before anything is stored (rclone crypt: XSalsa20-Poly1305 for contents, "
+					 tr("Encrypted on %1 before anything is stored (rclone crypt: XSalsa20-Poly1305 for contents, "
 						"AES-256 for names). The storage sees only encrypted names and contents, sizes and dates. The "
-						"key or passphrase is never stored: you enter it each time."),
+						"key or passphrase is never stored: you enter it each time.")
+						 .arg(Platform::thisComputerInText()),
 					 info("lock-key", Color::accent)),
 				 row(tr("Open drives and containers"),
 					 tr("Decrypted only inside PrivateDrive, in its memory, and served to it alone over a private socket "
@@ -430,9 +432,10 @@ QWidget *SettingsWindow::privacy() {
 						"nothing there. They're read over the connection into its memory only; anyone with access "
 						"to that storage can read them."),
 					 info("lock-key-open", Color::warning)),
-				 row(tr("This Mac"),
-					 tr("Folders on this Mac are shown as they are: PrivateDrive doesn't encrypt them. Files copied out "
-						"of an encrypted drive are stored here decrypted; PrivateDrive asks first."),
+				 row(Platform::thisComputer(),
+					 tr("Folders on %1 are shown as they are: PrivateDrive doesn't encrypt them. Files copied out "
+						"of an encrypted drive are stored here decrypted; PrivateDrive asks first.")
+						 .arg(Platform::thisComputerInText()),
 					 info("lock-key-open", Color::danger)),
 				 row(tr("What PrivateDrive keeps"),
 					 tr("Nothing about what you browse: listings, thumbnails and previews stay in memory and are gone "

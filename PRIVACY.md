@@ -19,8 +19,9 @@ nothing about you or your files.
   files. If the upload size is unknown and the destination needs it up
   front, PrivateDrive buffers up to 8 MiB in memory or rejects the upload.
   **Mount for Other Apps** is separate: while a drive is mounted, its write
-  cache is on a memory disk of its own. Unmounting (or quitting) first
-  uploads what was written; the disk is removed after.
+  cache is in memory (on macOS a memory disk of its own; on Linux a private
+  folder in your session's memory folder). Unmounting (or quitting) first
+  uploads what was written; the cache is removed after.
 - A drive's storage settings, including the sign-in token for cloud
   storage, are kept in your computer's keychain.
 - On macOS and Windows, PrivateDrive's windows are left out of

@@ -1104,11 +1104,20 @@ func (d *Drives) unmount(id string) error {
 	return nil
 }
 
+// FUSE's unmounting tool on Linux: fusermount3 (FUSE 3, Fedora's), or
+// fusermount where only FUSE 2's is installed.
+func fusermount() string {
+	if path, err := exec.LookPath("fusermount3"); err == nil {
+		return path
+	}
+	return "fusermount"
+}
+
 func forceUnmount(p string) {
 	if runtime.GOOS == "darwin" {
 		_ = exec.Command("umount", "-f", p).Run()
 	} else {
-		_ = exec.Command("fusermount", "-uz", p).Run()
+		_ = exec.Command(fusermount(), "-uz", p).Run()
 	}
 }
 
@@ -1117,7 +1126,7 @@ func takeDown(mounted *Mounted) {
 	if runtime.GOOS == "darwin" {
 		err = exec.Command("umount", mounted.mountPoint).Run()
 	} else {
-		err = exec.Command("fusermount", "-u", mounted.mountPoint).Run()
+		err = exec.Command(fusermount(), "-u", mounted.mountPoint).Run()
 	}
 	if err != nil {
 		forceUnmount(mounted.mountPoint)
@@ -1138,7 +1147,10 @@ func takeDown(mounted *Mounted) {
 		}
 	}
 	mounted.lifeline.Close()
+	// The mount's folder goes, and the folder of mounts once nothing's in it
+	// (os.Remove leaves a folder that isn't empty).
 	_ = os.Remove(mounted.mountPoint)
+	_ = os.Remove(filepath.Dir(mounted.mountPoint))
 	_ = os.RemoveAll(mounted.controlDir)
 	if mounted.cacheDisk != nil {
 		mounted.cacheDisk.drop()

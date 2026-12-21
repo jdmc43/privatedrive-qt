@@ -96,6 +96,9 @@ func main() {
 			service.drives.closeAll()
 			service.files.stopWatching()
 			_ = os.Remove(socket)
+			// The session's folder too once it's empty, should the app
+			// have been ended before it could remove it.
+			_ = os.Remove(dir)
 			os.Exit(0)
 		})
 	}

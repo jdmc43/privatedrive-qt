@@ -82,6 +82,16 @@ QList<Intake::Item> Intake::fromMime(const QMimeData *data) {
 		Item link;
 		link.kind = Item::Link;
 		link.url = address;
+		// Its title, where browsers on Linux put it: "address\ntitle", in
+		// UTF-16 (Firefox, Chromium) or UTF-8 (the older Netscape name).
+		const auto titled = [&](const QString &lines) {
+			if (lines.section('\n', 0, 0).trimmed() == address && link.name.isEmpty())
+				link.name = lines.section('\n', 1, 1).trimmed();
+		};
+		if (const QByteArray moz = data->data(QStringLiteral("text/x-moz-url")); moz.size() >= 2)
+			titled(QString::fromUtf16(reinterpret_cast<const char16_t *>(moz.constData()), moz.size() / 2));
+		if (const QByteArray netscape = data->data(QStringLiteral("_NETSCAPE_URL")); !netscape.isEmpty())
+			titled(QString::fromUtf8(netscape));
 		return {link};
 	}
 	const QString text = data->text();
@@ -146,8 +156,60 @@ QList<Intake::File> Intake::files(const QList<Item> &items, bool pasted) {
 #if !defined(Q_OS_MACOS)
 QList<Intake::Item> Intake::clipboard() { return fromMime(QApplication::clipboard()->mimeData()); }
 QList<Intake::Item> Intake::dropped(const QMimeData *data) { return fromMime(data); }
-long long Intake::clipboardChangeCount() { return -1; }
+
+// How many times the clipboard has changed hands, from the system's notice
+// that it did (nothing is read): what another app copied after PrivateDrive
+// copied files is what Paste takes.
+long long Intake::clipboardChangeCount() {
+	static long long changes = [] {
+		QObject::connect(QApplication::clipboard(), &QClipboard::dataChanged, [] { ++changes; });
+		return 0LL;
+	}();
+	return changes;
+}
+
 #ifdef PD_DEV_HOOKS
-bool Intake::putOnTestPasteboard(const QString &, const QString &) { return false; }
+// A test copy drawn offscreen has a clipboard of its own (Qt's, in the
+// process), so the test's items go there; a copy on a desktop never writes
+// to the person's clipboard.
+bool Intake::putOnTestPasteboard(const QString &kind, const QString &value) {
+	if (QGuiApplication::platformName() != QLatin1String("offscreen") ||
+		qEnvironmentVariable("PRIVATEDRIVE_QT_TEST_PASTEBOARD").isEmpty())
+		return false;
+	auto *data = new QMimeData;
+	if (kind == "text") {
+		data->setText(value);
+	} else if (kind == "html") {
+		data->setHtml(value);
+	} else if (kind == "files") {
+		QList<QUrl> urls;
+		for (const QString &path : value.split('|', Qt::SkipEmptyParts)) urls << QUrl::fromLocalFile(path);
+		data->setUrls(urls);
+	} else if (kind == "image" || kind == "tiff") {
+		// As a browser's Copy Image gives it on Linux: the picture's PNG
+		// bytes (and the address it came from, when there is one).
+		const QImage image(value.section('|', 0, 0));
+		QByteArray png;
+		QBuffer buffer(&png);
+		if (image.isNull() || !buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")) {
+			delete data;
+			return false;
+		}
+		data->setData(QStringLiteral("image/png"), png);
+		if (const QString address = value.section('|', 1); !address.isEmpty()) data->setUrls({QUrl(address)});
+	} else if (kind == "link") {
+		// As Firefox and Chromium give a link on Linux.
+		const QString address = value.section('|', 0, 0);
+		const QString lines = address + '\n' + value.section('|', 1);
+		data->setUrls({QUrl(address)});
+		data->setData(QStringLiteral("text/x-moz-url"),
+					  QByteArray(reinterpret_cast<const char *>(lines.utf16()), lines.size() * 2));
+	} else {
+		delete data;
+		return false;
+	}
+	QApplication::clipboard()->setMimeData(data);
+	return true;
+}
 #endif
 #endif

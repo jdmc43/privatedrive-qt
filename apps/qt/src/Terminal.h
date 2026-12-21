@@ -124,6 +124,15 @@ class TerminalPanel : public QWidget {
 	Q_OBJECT
 public:
 	explicit TerminalPanel(QWidget *parent = nullptr);
+	// Whether this system has the terminal: its sandbox is macOS's for now,
+	// so elsewhere the app doesn't offer it.
+	static constexpr bool available() {
+#if defined(Q_OS_MACOS)
+		return true;
+#else
+		return false;
+#endif
+	}
 	// In a folder on this Mac; `data` is the memory directory it keeps its
 	// startup files and temporary folder in.
 	void openFolder(const QString &folder, const QString &data);

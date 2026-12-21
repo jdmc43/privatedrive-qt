@@ -17,7 +17,11 @@ def png(path, w, h, rows=None):
 
 png(os.path.join(out, "bomb.png"), 60000, 60000, rows=zlib.compress(b"\0" * 1000))
 png(os.path.join(out, "big.png"), 9000, 7000)
-subprocess.run(["sips", "-s", "format", "jpeg", os.path.join(out, "big.png"), "--out", os.path.join(out, "big.jpg")],
-               check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+big_png, big_jpg = os.path.join(out, "big.png"), os.path.join(out, "big.jpg")
+if sys.platform == "darwin":
+    convert = ["sips", "-s", "format", "jpeg", big_png, "--out", big_jpg]
+else:
+    convert = ["ffmpeg", "-loglevel", "error", "-y", "-i", big_png, big_jpg]
+subprocess.run(convert, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 for n in range(1, 61):
     png(os.path.join(out, "small-%02d.png" % n), 300, 300)
