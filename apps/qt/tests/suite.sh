@@ -102,7 +102,7 @@ want media && PRE='ffmpeg -loglevel error -f lavfi -i testsrc=duration=3:size=32
 # the same picture as JPEG shows decoded smaller, many thumbnails stay
 # within their share, and reads from a drive keep to their limits.
 want memory && PRE='python3 "$here/pictures.py" "$T/Folder B"' \
-	run memory 300 "dblclick:Folder B;dblclick:bomb.png;expect:preview=shown;expect:previewnote~Too large to show here (60000 × 60000;button:Close;dblclick:big.png;expect:previewnote~Too large to show here (9000 × 7000;button:Close;dblclick:big.jpg;expect:zoom~Fit;button:Close;expect:preview=hidden;button:View options;menu:as Icons;wait:3000;expect:thumbnail=small-01.png;expect:thumbnail=small-40.png;expect:budget=idle;expect:vaultreplies;expect:memory~Background service;expect:memory~Thumbnails;settings:about;sheetclick:Diagnostics;wait:500;expect:diagnostics=read;settingsclose"
+	run memory 300 "dblclick:Folder B;dblclick:bomb.png;expect:preview=shown;expect:previewnote~Too large to show here (60000 × 60000;button:Close;dblclick:big.png;expect:previewnote~Too large to show here (9000 × 7000;button:Close;dblclick:big.jpg;expect:zoom~Fit;button:Close;expect:preview=hidden;expect:nopicture;button:View options;menu:as Icons;wait:3000;expect:thumbnail=small-01.png;expect:thumbnail=small-40.png;expect:budget=idle;expect:vaultreplies;expect:memory~Background service;expect:memory~Thumbnails;settings:about;sheetclick:Diagnostics;wait:500;expect:diagnostics=read;settingsclose"
 
 # Text edits in Quick Preview and saves with Command-S: line endings kept,
 # asking before overwriting a file changed meanwhile or leaving unsaved

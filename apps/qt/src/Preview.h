@@ -39,6 +39,7 @@ public:
 	const Entry &entry() const { return m_entry; }
 	// What it says about a file it can't show (empty while it shows one).
 	QString note() const;
+	bool holdsPicture() const;
 	void stop();
 	// Whether a file shows here (pictures, films, music, text, PDFs).
 	static bool shows(const Entry &entry);

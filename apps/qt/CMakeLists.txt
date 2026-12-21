@@ -92,6 +92,7 @@ set(PD_ICON "${CMAKE_CURRENT_SOURCE_DIR}/icons/icon.icns")
 target_sources(privatedrive-qt PRIVATE "${PD_ICON}")
 set_source_files_properties("${PD_ICON}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 set_target_properties(privatedrive-qt PROPERTIES
+	MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"
 	MACOSX_BUNDLE_BUNDLE_NAME "PrivateDrive"
 	MACOSX_BUNDLE_GUI_IDENTIFIER "com.privatedrive.qt"
 	MACOSX_BUNDLE_ICON_FILE "icon.icns"

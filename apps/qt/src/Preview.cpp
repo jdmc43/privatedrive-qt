@@ -72,6 +72,7 @@ public:
 		layOut();
 	}
 	qreal zoom() const { return m_zoom; }
+	bool empty() const { return m_image.isNull(); }
 	// The zoom the fitted image is shown at.
 	qreal fitZoom() const {
 		const QSize natural = naturalSize();
@@ -355,6 +356,9 @@ void Preview::stop() {
 	m_pdfBuffer = nullptr;
 	if (m_pdfDevice) m_pdfDevice->abort();
 	m_pdfDevice.reset();
+	// The picture goes too: tens of megabytes, and from a drive a decrypted
+	// copy, otherwise kept until the next picture.
+	static_cast<ImageView *>(m_image)->setImage({});
 }
 
 void Preview::loadImage(const Entry &entry) {
@@ -735,6 +739,8 @@ void Preview::showMedia(const Entry &entry, const std::optional<Vault::Access> &
 	m_stack->setCurrentWidget(m_mediaPane);
 	m_player->play();
 }
+
+bool Preview::holdsPicture() const { return !static_cast<ImageView *>(m_image)->empty(); }
 
 QString Preview::note() const { return m_stack->currentWidget() == m_other ? m_otherNote->text() : QString(); }
 

@@ -10,6 +10,7 @@ name=$1; limit=$2; script=$3
 repo="$(cd "$(dirname "$0")/../../.." && pwd)"
 app="$repo/target/qt/privatedrive-qt.app/Contents/MacOS/privatedrive-qt"
 [ "$(uname)" = Darwin ] || app="$repo/target/qt/privatedrive-qt"
+app="${PD_QT_APP:-$app}" # another build of it, to compare
 # Never the person's own folders: without START, an empty folder of its own.
 made_start=""
 if [ -z "$START" ]; then
@@ -26,7 +27,7 @@ platform=offscreen; [ -n "$SHOW" ] && platform=""
 # ends the app at the time limit; its daemon goes with it.
 out=$(env ${platform:+QT_QPA_PLATFORM=$platform} TMPDIR="$scratch" PRIVATEDRIVE_QT_INSTANCE=test PRIVATEDRIVE_QT_TRACE=1 \
 	${DAEMON_TRACE:+PRIVATEDRIVE_QT_TRACE_DAEMON=1} \
-	PRIVATEDRIVE_QT_TEST_PASTEBOARD="pd-qt-test-$$" \
+	PRIVATEDRIVE_QT_TEST_PASTEBOARD="pd-qt-test-$$" MallocLargeCache=0 \
 	PRIVATEDRIVE_QT_START="$START" PRIVATEDRIVE_QT_SCRIPT="$script" \
 	perl -e 'alarm shift; exec @ARGV' "$limit" ${SANDBOX_PROFILE:+/usr/bin/sandbox-exec -p "$SANDBOX_PROFILE"} "$app" 2>&1)
 status=$?
