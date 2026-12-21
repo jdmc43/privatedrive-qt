@@ -3,9 +3,11 @@
 A file manager for your computer and your encrypted drives that keeps what it
 learns about your files to itself.
 
-- **Nothing on disk.** Listings, previews, thumbnails, settings and keys stay
-  in memory and go when PrivateDrive quits. It makes no data folder, no cache
-  and no log file; its only footprint is a private socket.
+- **Nothing about your files on disk.** Listings, previews, thumbnails,
+  settings and keys stay in memory and go when PrivateDrive quits. It makes no
+  data folder, no cache and no log file, only private sockets. (macOS itself
+  keeps a small window-state file and compiled drawing code for the app, as it
+  does for every app.)
 - **Encrypted drives.** A drive is a folder on a disk, a server (SFTP, SSH,
   WebDAV, S3) or a cloud drive (Google Drive, Dropbox) holding an
   [rclone crypt](https://rclone.org/crypt/) vault: encrypted on your computer

@@ -100,7 +100,10 @@ set_target_properties(privatedrive-qt PROPERTIES
 	MACOSX_BUNDLE_BUNDLE_VERSION "${PD_VERSION}"
 	MACOSX_BUNDLE_COPYRIGHT "Based on Spacedrive (Apache License 2.0)"
 )
-if(APPLE)
+if(APPLE AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+	# Development builds only. A release is signed by build-qt-release.sh, and
+	# never by this first: signed again, a file can keep bytes of the old
+	# signature, and a development certificate holds its owner's name.
 	# Signed after each build with the developer's stable identity (when one
 	# is set up, see scripts/privatedrive/dev-sign.sh), as the release app
 	# is: macOS then keeps the access granted to PrivateDrive (Desktop,

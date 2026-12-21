@@ -32,6 +32,11 @@ if [[ $# -gt 0 && -e "$dist" ]]; then
 	exit 1
 fi
 version="$(tr -d '[:space:]' < VERSION)"
+# The oldest macOS it runs on: what the bundled jq needs (Qt needs 13).
+export MACOSX_DEPLOYMENT_TARGET=14.0
+# Go's build cache doesn't tell deployment targets apart; its C flags it does.
+export CGO_CFLAGS="-O2 -g -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
+export CGO_LDFLAGS="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
 
 echo "== Rust programs (release)"
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$repo=. --remap-path-prefix=$HOME/.cargo=~/.cargo --remap-path-prefix=$HOME/.rustup=~/.rustup --remap-path-prefix=$HOME=~"
@@ -46,7 +51,8 @@ scripts/privatedrive/fetch-toolbox.sh "$triple" >/dev/null
 scripts/privatedrive/fetch-wasm-tools.sh >/dev/null
 
 echo "== Qt app (Release)"
-cmake -S apps/qt -B "$build/qt" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$qt" >/dev/null
+cmake -S apps/qt -B "$build/qt" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$qt" \
+	-DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" >/dev/null
 cmake --build "$build/qt"
 
 echo "== Bundle"
@@ -91,6 +97,18 @@ sign --identifier com.privatedrive.sd-private-terminal "$macos/sd-private-termin
 sign --identifier com.privatedrive.sd-vault-shell "$macos/sd-vault-shell"
 sign --identifier com.privatedrive.qt "$app"
 codesign --verify --deep --strict "$app"
+# Nothing in it names whoever built it: their home folder, or the owner of a
+# development certificate (from an earlier signature, or this one).
+owners="$(security find-identity -v -p codesigning | sed -nE 's/.*"Apple Development: (.*)"$/\1/p')"
+names="$(printf '%s\n' "$HOME" "$(sed -E 's/ \([A-Z0-9]+\)$//' <<<"$owners")" \
+	"$(sed -E 's/.*\(([A-Z0-9]+)\)$/\1/' <<<"$owners")" | grep -vx -e 'Created via API' -e '')"
+if found="$(LC_ALL=C grep -rlaF "$names" "$app")"; then
+	if [ "$identity" = "-" ] || [ -n "${PRIVATEDRIVE_RELEASE_IDENTITY:-}" ]; then
+		echo "Not released: these name whoever built them:" >&2
+		echo "$found" >&2
+		exit 1
+	fi
+fi
 
 echo "== Disk image"
 dmg="$dist/PrivateDrive-$version.dmg"

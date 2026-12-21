@@ -10,7 +10,9 @@ nothing about you or your files.
   disk, and discards them when it quits. Its jobs, settings and keys are in
   memory too: there is no data folder, no cache and no log file. The only
   things it creates in the file system are its private sockets, which hold
-  no data.
+  no data. macOS itself keeps two small things for the app, as for any
+  other: a window-state file in its temporary folder, and a cache of
+  compiled drawing code.
 - Encrypted drives are encrypted on your computer, with rclone's crypt
   format, before anything is written to their storage. The key or
   passphrase that opens a drive is never stored anywhere; you enter it each
