@@ -258,17 +258,18 @@ impl Shared {
 		self.index.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 	}
 
-	fn scan(&self, len: u64) -> io::Result<()> {
+	fn scan(&self, len: u64, told: &dyn Fn(u64, u64)) -> io::Result<()> {
 		let mut scan = Scan::new();
 		let mut piece = vec![0; PIECE];
 		let mut at = 0;
 		while at < len && !self.closed.load(Ordering::Relaxed) {
 			let count = (len - at).min(PIECE as u64) as usize;
-			self.source.prefetch(at, (len - at).min(8 * PIECE as u64));
+			self.source.prefetch(at, (len - at).min(16 * PIECE as u64));
 			self.source.read_at(at, &mut piece[..count])?;
 			at += count as u64;
 			scan.add(&piece[..count], at == len, &mut |start, end, head| self.index().add(start, end, head));
 			self.progress.read.store(at, Ordering::Relaxed);
+			told(at, len);
 		}
 		Ok(())
 	}
@@ -276,7 +277,7 @@ impl Shared {
 
 impl Mail {
 	/// `single`: the file is one message.
-	pub(crate) fn open(source: Arc<dyn BlockSource>, single: bool) -> io::Result<(Arc<dyn Filesystem>, Arc<Progress>)> {
+	pub(crate) fn open(source: Arc<dyn BlockSource>, single: bool, told: &dyn Fn(u64, u64)) -> io::Result<(Arc<dyn Filesystem>, Arc<Progress>)> {
 		let len = source.len()?;
 		let progress = Arc::new(Progress::default());
 		progress.total.store(len, Ordering::Relaxed);
@@ -292,7 +293,7 @@ impl Mail {
 			shared.index().add(0, len, &head);
 			progress.finished.store(true, Ordering::Release);
 		} else if len <= SMALL {
-			shared.scan(len)?;
+			shared.scan(len, told)?;
 			let mut index = shared.index();
 			if index.folders.values().map(Vec::len).sum::<usize>() > ONE_FOLDER {
 				index.group();
@@ -301,7 +302,7 @@ impl Mail {
 		} else {
 			let shared = shared.clone();
 			std::thread::Builder::new().name("mailbox".into()).spawn(move || {
-				if shared.scan(len).is_err() {
+				if shared.scan(len, &|_, _| {}).is_err() {
 					shared.progress.failed.store(true, Ordering::Release);
 				}
 				shared.progress.finished.store(true, Ordering::Release);

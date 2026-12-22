@@ -4,7 +4,9 @@
 #include "Settings.h"
 
 #include "Daemon.h"
+#include "OpeningSheet.h"
 
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
@@ -24,6 +26,7 @@ class Inspector;
 class ListView;
 class FileSorter;
 class QLabel;
+class QProgressBar;
 class QMimeData;
 class QSplitter;
 class QTimer;
@@ -83,6 +86,14 @@ private:
 	void browseArchive(const Entry &entry);
 	QTimer *m_archiveReading = nullptr;
 	bool m_archiveFilling = false;
+	// Over the files while the mailbox shown is still being read.
+	QWidget *m_readingStrip = nullptr;
+	QLabel *m_readingText = nullptr;
+	QProgressBar *m_readingBar = nullptr;
+	Rate m_readingRate;
+	QString m_readingOf;
+	QElapsedTimer m_filledAt;
+	void showReading();
 	bool m_opening = false;
 	int m_openings = 0;
 	void openOutside(const Entry &entry);

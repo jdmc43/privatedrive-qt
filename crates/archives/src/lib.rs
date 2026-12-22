@@ -35,6 +35,10 @@ impl Progress {
 			.then(|| self.read.load(Ordering::Relaxed) as f64 / self.total.load(Ordering::Relaxed).max(1) as f64)
 	}
 
+	pub fn size(&self) -> u64 {
+		self.total.load(Ordering::Relaxed)
+	}
+
 	/// Whether reading stopped before the end.
 	pub fn failed(&self) -> bool {
 		self.failed.load(Ordering::Acquire)
@@ -47,14 +51,14 @@ pub struct Opened {
 }
 
 /// The archive in `source`, by what it is; `name` is its file's.
-/// `told` hears how much of its list of files has been read: (so far, all).
+/// `told` hears how much of its list of files (or its messages) has been read: (so far, all).
 pub fn open(source: Box<dyn BlockSource>, name: &str, told: &dyn Fn(u64, u64)) -> io::Result<Opened> {
 	let source: Arc<dyn BlockSource> = Arc::from(source);
 	let mut head = vec![0; 8.min(source.len()?) as usize];
 	source.read_at(0, &mut head)?;
 	let name = name.to_ascii_lowercase();
 	if name.ends_with(".eml") || head.starts_with(b"From ") {
-		let (fs, progress) = mail::Mail::open(source, name.ends_with(".eml") && !head.starts_with(b"From "))?;
+		let (fs, progress) = mail::Mail::open(source, name.ends_with(".eml") && !head.starts_with(b"From "), told)?;
 		return Ok(Opened { fs, progress: Some(progress) });
 	}
 	if name.ends_with(".mbox") || name.ends_with(".mbx") || name == "mbox" {

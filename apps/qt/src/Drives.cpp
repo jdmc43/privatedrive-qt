@@ -1008,10 +1008,11 @@ ContainerSheet::ContainerSheet(Daemon *daemon, const QJsonObject &target, const 
 	addContent(rows);
 	setMinimumWidth(480);
 	auto *progress = new OpeningProgress(daemon, this);
-	connect(progress, &OpeningProgress::changed, this, [this, text = m_checking->text()](const QString &sent, double) {
+	connect(progress, &OpeningProgress::changed, this, [this, text = m_checking->text()](const QString &, const QString &from, double) {
 		// Only what its drive sent: nothing else is known of a container.
-		const QString from = sent.section('\n', 1);
-		if (!from.isEmpty()) m_checking->setText(text + "  " + from);
+		if (from.isEmpty()) return;
+		m_checking->setText(text + "\n" + from);
+		adjustSize();
 	});
 	// Closed while it opens: it stops.
 	connect(this, &QDialog::rejected, this, [daemon, this] {

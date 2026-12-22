@@ -43,17 +43,17 @@ const KEPT_IDLE: usize = 32;
 const IDLE: Duration = Duration::from_secs(30);
 /// Fetched where a read begins somewhere new: little more than it asks for.
 const LEAST: u64 = 2;
-/// One fetch, at most (2 MiB).
-const FETCH: u64 = 16;
-/// Ahead of a file being read through, at most (6 MiB).
-const AHEAD: u64 = 48;
-/// Asked for and not read yet, at most (12 MiB).
-const COMING: usize = 96;
+/// One fetch, at most (4 MiB): its blocks are used as they arrive.
+const FETCH: u64 = 32;
+/// Ahead of a file being read through, at most (12 MiB).
+const AHEAD: u64 = 96;
+/// Asked for and not here yet, at most (16 MiB).
+const COMING: usize = 128;
 /// Fetches at once: a folder's thumbnails, a film read ahead.
 const AT_ONCE: usize = 10;
 const TRIES: u32 = 3;
-/// For one fetch, over a slow connection.
-const PATIENCE: Duration = Duration::from_secs(60);
+/// For an answer, or more of one, over a slow connection.
+const PATIENCE: Duration = Duration::from_secs(45);
 
 /// How opening is going, for who's waiting; and whether they still are.
 #[derive(Default)]
@@ -292,27 +292,18 @@ impl Shared {
 			state.coming += (index - first) as usize;
 			let shared = self.clone();
 			self.runtime.spawn(async move {
-				let fetched = shared.fetch(&run).await;
-				let mut state = shared.state();
-				state.coming -= (run.end - run.start) as usize;
-				if shared.closed.load(Ordering::Relaxed) {
-					return;
-				}
-				for index in run.clone() {
-					let block = match &fetched {
-						Ok(bytes) => {
-							let from = ((index - run.start) * BLOCK) as usize;
-							let to = (from + BLOCK as usize).min(bytes.len());
-							// A copy: a slice would hold the whole fetch.
-							Block::Ready { bytes: Bytes::copy_from_slice(&bytes[from..to]), used: shared.tick() }
+				let mut next = run.start;
+				if let Err(error) = shared.fetch(&mut next, run.end).await {
+					let mut state = shared.state();
+					state.coming -= (run.end - next) as usize;
+					if !shared.closed.load(Ordering::Relaxed) {
+						for index in next..run.end {
+							state.blocks.insert(index, Block::Failed(error.clone()));
 						}
-						Err(error) => Block::Failed(error.clone()),
-					};
-					state.blocks.insert(index, block);
+					}
+					drop(state);
+					shared.changed.notify_all();
 				}
-				state.keep(KEPT);
-				drop(state);
-				shared.changed.notify_all();
 			});
 		}
 	}
@@ -345,20 +336,35 @@ impl Shared {
 		}
 	}
 
-	async fn fetch(&self, run: &Range<u64>) -> Result<Bytes, String> {
+	/// A block that came.
+	fn arrived(&self, index: u64, bytes: Bytes) {
+		let mut state = self.state();
+		state.coming -= 1;
+		if !self.closed.load(Ordering::Relaxed) {
+			let used = self.tick();
+			state.blocks.insert(index, Block::Ready { bytes, used });
+			state.keep(KEPT);
+		}
+		drop(state);
+		self.changed.notify_all();
+	}
+
+	/// Blocks `next..end`, `next` going on as each comes. An answer cut short
+	/// is taken up again from where it stopped.
+	async fn fetch(&self, next: &mut u64, end: u64) -> Result<(), String> {
 		let _turn = self.fetching.acquire().await.map_err(|e| e.to_string())?;
 		let mut tried = 0;
 		loop {
 			if self.closed.load(Ordering::Relaxed) || self.opening.over() {
 				return Err("closed".into());
 			}
-			tried += 1;
-			let error = match tokio::time::timeout(PATIENCE, self.fetch_once(run)).await {
-				Ok(Ok(bytes)) => return Ok(bytes),
-				Ok(Err(Fetch::Final(error))) => return Err(error),
-				Ok(Err(Fetch::Passing(error))) => error,
-				Err(_) => "the drive didn't answer in time".to_string(),
+			let before = *next;
+			let error = match self.fetch_once(next, end).await {
+				Ok(()) => return Ok(()),
+				Err(Fetch::Final(error)) => return Err(error),
+				Err(Fetch::Passing(error)) => error,
 			};
+			tried = if *next > before { 1 } else { tried + 1 };
 			if tried == TRIES {
 				return Err(format!("the container couldn't be read from its drive: {error}"));
 			}
@@ -366,16 +372,17 @@ impl Shared {
 		}
 	}
 
-	async fn fetch_once(&self, run: &Range<u64>) -> Result<Bytes, Fetch> {
+	async fn fetch_once(&self, next: &mut u64, end: u64) -> Result<(), Fetch> {
 		// A far drive, for the app's tests.
 		#[cfg(debug_assertions)]
 		if let Some(late) = std::env::var("PRIVATEDRIVE_TEST_LATENCY_MS").ok().and_then(|ms| ms.parse().ok()) {
 			tokio::time::sleep(Duration::from_millis(late)).await;
 		}
-		let start = run.start * BLOCK;
-		let end = (run.end * BLOCK).min(self.len);
-		let want = (end - start) as usize;
-		let mut response = match self.client.get(&self.path, Some(start..end)).await {
+		let late = |_| Fetch::Passing("the drive didn't answer in time".into());
+		let from = *next * BLOCK;
+		let to = (end * BLOCK).min(self.len);
+		let mut left = to - from;
+		let mut response = match tokio::time::timeout(PATIENCE, self.client.get(&self.path, Some(from..to))).await.map_err(late)? {
 			Ok(response) => response,
 			Err(sd_vault_client::VaultError::NotFound(_)) => {
 				return Err(Fetch::Final("the container is no longer in its drive".into()))
@@ -387,7 +394,7 @@ impl Shared {
 			return Err(Fetch::Final("the drive can't read parts of a file".into()));
 		}
 		// Which bytes these are, and of how large a file.
-		let expected = format!("bytes {start}-{}/{}", end - 1, self.len);
+		let expected = format!("bytes {from}-{}/{}", to - 1, self.len);
 		if response.headers().get("content-range").is_some_and(|range| range.as_bytes() != expected.as_bytes()) {
 			return Err(changed());
 		}
@@ -400,18 +407,31 @@ impl Shared {
 				None => state.version = Some(version),
 			}
 		}
-		let mut bytes = BytesMut::with_capacity(want);
-		while let Some(piece) = response.chunk().await.map_err(|e| Fetch::Passing(e.to_string()))? {
-			if bytes.len() + piece.len() > want {
+		let size = |index: u64| BLOCK.min(self.len - index * BLOCK) as usize;
+		let mut block = BytesMut::with_capacity(size(*next));
+		while left > 0 {
+			let piece = tokio::time::timeout(PATIENCE, response.chunk()).await.map_err(late)?;
+			let Some(mut piece) = piece.map_err(|e| Fetch::Passing(e.to_string()))? else {
+				return Err(Fetch::Passing("the drive sent less than was asked for".into()));
+			};
+			if piece.len() as u64 > left {
 				return Err(Fetch::Final("the drive sent more than was asked for".into()));
 			}
+			left -= piece.len() as u64;
 			self.opening.fetched.fetch_add(piece.len() as u64, Ordering::Relaxed);
-			bytes.extend_from_slice(&piece);
+			while !piece.is_empty() {
+				let part = piece.split_to(piece.len().min(size(*next) - block.len()));
+				block.extend_from_slice(&part);
+				if block.len() == size(*next) {
+					self.arrived(*next, block.split().freeze());
+					*next += 1;
+					if *next < end {
+						block = BytesMut::with_capacity(size(*next));
+					}
+				}
+			}
 		}
-		if bytes.len() != want {
-			return Err(Fetch::Passing("the drive sent less than was asked for".into()));
-		}
-		Ok(bytes.freeze())
+		Ok(())
 	}
 }
 
@@ -651,7 +671,7 @@ mod tests {
 		assert!(fetched() <= BLOCK, "{}", fetched());
 		// All of a large read is asked for at once.
 		read(&remote, 30 * BLOCK, 4 * BLOCK as usize).unwrap();
-		assert_eq!(setup.drive.reads.load(Ordering::SeqCst), 6);
+		assert_eq!(setup.drive.reads.load(Ordering::SeqCst), 5);
 		// Read through: all of it once, and no more kept than the limit.
 		let before = fetched();
 		for index in 0..60 * 16 {
@@ -712,7 +732,8 @@ mod tests {
 		setup.drive.failing.store(2, Ordering::SeqCst);
 		assert_eq!(read(&remote, 0, 50).unwrap(), whole[..50]);
 		setup.drive.short.store(1, Ordering::SeqCst);
-		assert_eq!(read(&remote, 4 * BLOCK, 50).unwrap(), whole[4 * BLOCK as usize..4 * BLOCK as usize + 50]);
+		// Cut short, it's taken up again from there.
+		assert_eq!(read(&remote, 4 * BLOCK, 200_000).unwrap(), whole[4 * BLOCK as usize..4 * BLOCK as usize + 200_000]);
 		setup.drive.failing.store(TRIES as usize, Ordering::SeqCst);
 		assert!(read(&remote, 8 * BLOCK, 50).unwrap_err().to_string().contains("couldn't be read from its drive"));
 		// Back again: read, not failed for good.

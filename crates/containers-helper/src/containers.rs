@@ -57,6 +57,9 @@ pub struct Summary {
 	/// While a mailbox is still being read, how much of it has been.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub reading: Option<f64>,
+	/// Its size, to tell how long reading it will take.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub size: Option<u64>,
 	/// Reading it stopped before its end.
 	pub incomplete: bool,
 	/// Its socket, and what a client presents there: for PrivateDrive's
@@ -121,6 +124,7 @@ impl Opened {
 		let mut summary = self.summary.clone();
 		if let Some(progress) = &self.progress {
 			summary.reading = progress.reading();
+			summary.size = Some(progress.size());
 			summary.incomplete = progress.failed();
 		}
 		summary
@@ -376,6 +380,7 @@ impl Containers {
 			drive,
 			archive,
 			reading: None,
+			size: None,
 			incomplete: false,
 			socket: Some(socket.to_string_lossy().into_owned()),
 			authorization: Some(authorization),

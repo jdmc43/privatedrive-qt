@@ -33,6 +33,7 @@
 #include <QFileInfo>
 #include <QGridLayout>
 #include <QMenuBar>
+#include <QProgressBar>
 #include <QStandardPaths>
 #include <QMimeData>
 #include <QScrollBar>
@@ -323,7 +324,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 	});
 	m_archiveReading = new QTimer(this);
 	m_archiveReading->setSingleShot(true);
-	m_archiveReading->setInterval(2500);
+	m_archiveReading->setInterval(1000);
 	connect(m_archiveReading, &QTimer::timeout, this, &MainWindow::loadContainers);
 	m_body->addWidget(m_preview);
 	inner->addWidget(m_body, 1);
@@ -384,6 +385,20 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 	split->setStretchFactor(0, 3);
 	split->setStretchFactor(1, 2);
 	connect(m_terminal, &TerminalPanel::closed, this, [this] { m_views->currentWidget()->setFocus(); });
+	m_readingStrip = new QWidget;
+	auto *strip = new QVBoxLayout(m_readingStrip);
+	strip->setContentsMargins(24, 4, 24, 8);
+	strip->setSpacing(6);
+	m_readingText = new QLabel;
+	m_readingText->setObjectName("rowDetail");
+	m_readingBar = new QProgressBar;
+	m_readingBar->setRange(0, 1000);
+	m_readingBar->setTextVisible(false);
+	m_readingBar->setFixedHeight(5);
+	strip->addWidget(m_readingText);
+	strip->addWidget(m_readingBar);
+	m_readingStrip->hide();
+	filesColumn->addWidget(m_readingStrip);
 	filesColumn->addWidget(split, 1);
 	m_note = new FolderNote(m_views);
 	// Its one link: System Settings › Privacy & Security › Files and Folders.
@@ -766,9 +781,13 @@ void MainWindow::loadContainers() {
 		bool reading = false;
 		for (const QJsonValue &value : containers) reading = reading || value.toObject().value("reading").isDouble();
 		if (reading) m_archiveReading->start();
-		if (!shown.isEmpty() && still.contains(shown) && inMailbox(here()) &&
-			(reading || containerNamed(shown).value("reading").isDouble() || m_archiveFilling))
+		// (Not each time it's asked about: a long folder takes a while.)
+		if (!shown.isEmpty() && still.contains(shown) && inMailbox(here()) && (reading || m_archiveFilling) &&
+			(!reading || !m_filledAt.isValid() || m_filledAt.elapsed() > 3000)) {
+			m_filledAt.start();
 			reload(true);
+		}
+		showReading();
 		m_archiveFilling = reading;
 		if (leave) go(fallbackPlace());
 		for (const QJsonValue &value : std::as_const(m_containers))
@@ -1111,6 +1130,24 @@ void MainWindow::browseArchive(const Entry &entry) {
 		20 * 60 * 1000);
 }
 
+void MainWindow::showReading() {
+	const QString id = inDrive(here()) ? here().value("Cloud").toObject().value("identifier").toString() : QString();
+	const QJsonObject mailbox = containerNamed(id);
+	const bool reading = !id.isEmpty() && mailbox.value("reading").isDouble();
+	if (m_readingStrip->isVisibleTo(this) != reading) {
+		m_readingStrip->setVisible(reading);
+		refreshNote();
+	}
+	if (!reading) return;
+	if (std::exchange(m_readingOf, id) != id) m_readingRate.reset();
+	const double part = mailbox.value("reading").toDouble();
+	const qint64 total = mailbox.value("size").toInteger();
+	m_readingRate.add(qint64(part * double(total)));
+	m_readingText->setText(tr("Reading the mailbox: %1%  ·  %2").arg(int(part * 100)).arg(m_readingRate.words(qint64(part * double(total)), total)));
+	m_readingText->setToolTip(tr("A mailbox has no list of its messages: it’s read through once, and they appear as they’re found."));
+	m_readingBar->setValue(int(part * 1000));
+}
+
 void MainWindow::openOutside(const Entry &entry) {
 	if (entry.localPath.isEmpty()) return;
 	QDesktopServices::openUrl(QUrl::fromLocalFile(entry.localPath));
@@ -1203,6 +1240,7 @@ void MainWindow::navigate(QJsonObject sdPath, bool remember) {
 }
 
 void MainWindow::showLocation(const QJsonObject &sdPath) {
+	showReading();
 	m_top->setProtection(Protection::of(sdPath, m_drives, m_containers));
 	QStringList ancestors;
 	if (sdPath.contains("Physical")) {
@@ -1381,7 +1419,7 @@ void MainWindow::refreshNote() {
 		detail = tr("The folder fills in once it can be read.");
 #endif
 	} else if (m_sorted->rowCount() == 0) {
-		title = m_model->rowCount() > 0 ? tr("No matches") : m_state == FolderState::Reading ? tr("Reading…") : tr("This folder is empty");
+		title = m_model->rowCount() > 0 ? tr("No matches") : m_state == FolderState::Reading || m_readingStrip->isVisibleTo(this) ? tr("Reading…") : tr("This folder is empty");
 	}
 	if (title.isEmpty()) return m_note->hide();
 	QString text = detail.isEmpty() ? title.toHtmlEscaped()

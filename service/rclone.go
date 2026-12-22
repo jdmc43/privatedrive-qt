@@ -287,7 +287,7 @@ func rcloneStorage(storage Storage) (string, map[string]string, error) {
 		options[k] = v
 	}
 	options["ssh"] = fmt.Sprintf("ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o KexAlgorithms=%s -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 %s", postQuantumKex, host)
-	options["connections"] = "2"
+	options["connections"] = "4"
 	return "sftp", options, nil
 }
 
