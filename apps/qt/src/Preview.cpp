@@ -1,6 +1,7 @@
 #include "Preview.h"
 
 #include "Memory.h"
+#include "MessageView.h"
 
 #include "Protection.h"
 #include "Rpc.h"
@@ -156,7 +157,7 @@ Preview::Preview(Daemon *daemon, QWidget *parent) : QWidget(parent), m_daemon(da
 	m_title->setObjectName("heading");
 	auto *close = new RaisedButton(glyph("x", Color::ink, "bold"));
 	close->setToolTip(tr("Close"));
-	connect(close, &QAbstractButton::clicked, this, [this] { if (mayLeave()) emit closed(); });
+	connect(close, &QAbstractButton::clicked, this, [this] { if (mayLeave()) leave(); });
 	// Files on this Mac can also open in their app; a drive's can't (the
 	// app would get them decrypted onto the disk).
 	m_outside = new RaisedButton(glyph("arrow-square-out", Color::ink, "bold"));
@@ -198,6 +199,14 @@ Preview::Preview(Daemon *daemon, QWidget *parent) : QWidget(parent), m_daemon(da
 
 	m_stack = new QStackedWidget;
 	column->addWidget(m_stack, 1);
+	m_message = new MessageView;
+	m_stack->addWidget(m_message);
+	connect(m_message, &MessageView::attachmentOpened, this, [this](const Entry &attachment) {
+		const Entry message = m_entry;
+		showEntry(attachment);
+		m_messageBehind = message;
+	});
+	connect(m_message, &MessageView::attachmentCopied, this, &Preview::copyAsked);
 	m_loading = new QLabel(tr("Loading…"));
 	m_loading->setObjectName("emptyNote");
 	m_loading->setAlignment(Qt::AlignCenter);
@@ -363,6 +372,7 @@ void Preview::stop() {
 	m_pdfBuffer = nullptr;
 	if (m_pdfDevice) m_pdfDevice->abort();
 	m_pdfDevice.reset();
+	m_message->clear();
 	// The picture goes too: tens of megabytes, and from a drive a decrypted
 	// copy, otherwise kept until the next picture.
 	static_cast<ImageView *>(m_image)->setImage({});
@@ -459,7 +469,7 @@ void Preview::keyPressEvent(QKeyEvent *event) {
 	switch (event->key()) {
 	case Qt::Key_Escape:
 	case Qt::Key_Space:
-		if (mayLeave()) emit closed();
+		if (mayLeave()) leave();
 		return;
 	case Qt::Key_Left:
 	case Qt::Key_Up:
@@ -516,6 +526,7 @@ void Preview::showEntry(Entry shown) {
 	stop();
 	if (m_video && m_video->isFullScreen()) m_video->setFullScreen(false);
 	m_edited = false;
+	m_messageBehind.reset();
 	showSaveState({});
 	m_entry = std::move(shown);
 	const Entry &entry = m_entry;
@@ -526,6 +537,7 @@ void Preview::showEntry(Entry shown) {
 	setFocus();
 	const QString kind = FileModel::kindOf(entry);
 	if (entry.directory) return showOther(entry, tr("A folder"));
+	if (m_isMessage && m_isMessage(entry)) return loadMessage(entry);
 	if (kind == "Image") return loadImage(entry);
 	if (kind.startsWith("Text") || kind == "Document_srt")
 		return loadBytes(entry, entry.size > EditLimit ? TextLimit : EditLimit + 1,
@@ -759,6 +771,46 @@ void Preview::showMedia(const Entry &entry, const std::optional<Vault::Access> &
 }
 
 bool Preview::holdsPicture() const { return !static_cast<ImageView *>(m_image)->empty(); }
+
+void Preview::leave() {
+	if (m_messageBehind) return showEntry(*std::exchange(m_messageBehind, std::nullopt));
+	emit closed();
+}
+
+// A message of a mailbox: its text and what's attached, and the pictures it
+// carries within itself. Pictures it only links to are never fetched: they
+// tell the sender when, and from where, it's read.
+void Preview::loadMessage(const Entry &entry) {
+	const int request = m_request;
+	QPointer<Preview> self(this);
+	Vault::access(m_daemon, driveOf(entry), [self, request, entry](std::optional<Vault::Access> access, const QString &error) {
+		if (!self || request != self->m_request) return;
+		if (!access) return self->showOther(entry, error);
+		QThreadPool::globalInstance()->start([self, request, entry, access] {
+			const Vault::Reply reply = Vault::get(*access, pathOf(entry) + "/.view");
+			const QJsonObject message = QJsonDocument::fromJson(reply.body).object();
+			QHash<QString, QByteArray> pictures;
+			qint64 left = 24ll << 20;
+			const QString html = message.value("html").toString();
+			for (const QJsonValue &value : message.value("attachments").toArray()) {
+				const QJsonObject part = value.toObject();
+				const QString cid = part.value("cid").toString();
+				const qint64 size = part.value("size").toInteger();
+				if (cid.isEmpty() || size > left || !html.contains("cid:" + cid)) continue;
+				left -= size;
+				pictures.insert(cid, Vault::get(*access, pathOf(entry) + "/" + part.value("path").toString()).body);
+			}
+			QMetaObject::invokeMethod(self, [self, request, entry, reply, message, pictures] {
+				if (!self || request != self->m_request) return;
+				if (!reply.error.isEmpty()) return self->showOther(entry, reply.error);
+				self->m_message->show(entry, message, pictures);
+				self->m_stack->setCurrentWidget(self->m_message);
+			});
+		});
+	});
+}
+
+QString Preview::messageText() const { return m_stack->currentWidget() == m_message ? m_message->text() : QString(); }
 
 QString Preview::note() const { return m_stack->currentWidget() == m_other ? m_otherNote->text() : QString(); }
 

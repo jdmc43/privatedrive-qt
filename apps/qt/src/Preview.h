@@ -47,6 +47,10 @@ public:
 	// The library text is saved in (files.writeText is a library action).
 	void setLibrary(const QString &library) { m_library = library; }
 	// Whether a file is encrypted where it's stored, for the header.
+	// Whether an entry is a message in an opened mailbox: shown as mail.
+	void setIsMessage(std::function<bool(const Entry &)> isMessage) { m_isMessage = std::move(isMessage); }
+	// What a message shown says, for tests.
+	QString messageText() const;
 	void setProtectionOf(std::function<Protection(const Entry &)> protectionOf) { m_protectionOf = std::move(protectionOf); }
 	// Text edited and not saved: whether to leave it (asks first).
 	bool mayLeave();
@@ -58,6 +62,8 @@ signals:
 	void step(int delta);
 	// Open the file on this Mac in its default app, as asked.
 	void openOutside(const Entry &entry);
+	// An attachment, to be pasted somewhere.
+	void copyAsked(const Entry &entry);
 	// Text was saved over the file.
 	void saved();
 
@@ -76,6 +82,12 @@ private:
 	// A picture, decoded within the memory budget (see Memory).
 	void loadImage(const Entry &entry);
 	void loadPdfInBlocks(const Entry &entry);
+	void loadMessage(const Entry &entry);
+	// Closes; from an attachment, back to its message.
+	void leave();
+	std::function<bool(const Entry &)> m_isMessage;
+	class MessageView *m_message = nullptr;
+	std::optional<Entry> m_messageBehind;
 
 	Daemon *m_daemon;
 	int m_request = 0;

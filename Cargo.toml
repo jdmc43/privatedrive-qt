@@ -5,6 +5,7 @@
 resolver = "2"
 exclude = ["crates/vault-shell", "third_party"]
 members = [
+	"crates/archives",
 	"crates/containers-helper",
 	"crates/diskfs",
 	"crates/disks",

@@ -311,6 +311,19 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 	body->setSpacing(0);
 	m_body->addWidget(browser);
 	m_preview = new Preview(&m_daemon, this);
+	m_preview->setIsMessage([this](const Entry &entry) {
+		return entry.name.endsWith(".eml", Qt::CaseInsensitive) && inMailbox(entry.sdPath);
+	});
+	connect(m_preview, &Preview::copyAsked, this, [this](const Entry &entry) {
+		m_clipboard = {entry.sdPath};
+		m_cut = false;
+		m_copiedAt = Intake::clipboardChangeCount();
+		notify(tr("“%1” copied: paste it in a folder").arg(entry.name));
+	});
+	m_archiveReading = new QTimer(this);
+	m_archiveReading->setSingleShot(true);
+	m_archiveReading->setInterval(2500);
+	connect(m_archiveReading, &QTimer::timeout, this, &MainWindow::loadContainers);
 	m_body->addWidget(m_preview);
 	inner->addWidget(m_body, 1);
 
@@ -747,6 +760,15 @@ void MainWindow::loadContainers() {
 			leave = leave || id == shown;
 		}
 		m_containers = containers;
+		// A large mailbox being read: asked about now and then, and the
+		// folder shown of it filled in.
+		bool reading = false;
+		for (const QJsonValue &value : containers) reading = reading || value.toObject().value("reading").isDouble();
+		if (reading) m_archiveReading->start();
+		if (!shown.isEmpty() && still.contains(shown) && inMailbox(here()) &&
+			(reading || containerNamed(shown).value("reading").isDouble() || m_archiveFilling))
+			reload(true);
+		m_archiveFilling = reading;
 		if (leave) go(fallbackPlace());
 		for (const QJsonValue &value : std::as_const(m_containers))
 			m_driveNames.insert(value.toObject().value("id").toString(), value.toObject().value("name").toString());
@@ -939,7 +961,7 @@ void MainWindow::showDriveMenu(const QString &target, const QPoint &at) {
 		const QString id = target.mid(10);
 		menu.addAction(glyph("folder-open", Color::ink, "bold"), tr("Show"), this, [this, id] { go("container:" + id); });
 		menu.addSeparator();
-		menu.addAction(glyph("lock", Color::ink, "bold"), tr("Close Container"), this, [this, id] { closeContainer(id); });
+		menu.addAction(glyph("lock", Color::ink, "bold"), containerNamed(id).value("archive").toBool() ? tr("Close") : tr("Close Container"), this, [this, id] { closeContainer(id); });
 		menu.exec(at);
 		return;
 	}
@@ -1037,6 +1059,33 @@ void MainWindow::openTerminal(const QJsonObject &folder) {
 bool MainWindow::isContainerFile(const Entry &entry) {
 	static const QStringList extensions{"hc", "tc", "vc", "luks"};
 	return !entry.directory && extensions.contains(QFileInfo(entry.name).suffix().toLower());
+}
+
+bool MainWindow::isMailFile(const Entry &entry) {
+	static const QStringList extensions{"mbox", "mbx", "eml"};
+	return !entry.directory && (extensions.contains(QFileInfo(entry.name).suffix().toLower()) || entry.name == "mbox");
+}
+
+bool MainWindow::inMailbox(const QJsonObject &sdPath) const {
+	return containerNamed(sdPath.value("Cloud").toObject().value("identifier").toString()).value("filesystem") == "mail";
+}
+
+// A zip archive or a mailbox opened as a place, read only: what's looked at
+// is unpacked in memory, wherever the file is.
+void MainWindow::browseArchive(const Entry &entry) {
+	notify(tr("Opening “%1”…").arg(entry.name));
+	Rpc::action(
+		&m_daemon, "containers.browse", {}, QJsonObject{{"path", entry.sdPath}},
+		[this, name = entry.name](const QJsonValue &result, const QString &error) {
+			if (!error.isEmpty()) return notify(tr("Couldn’t open “%1”: %2").arg(name, Rpc::readable(error)));
+			const QJsonObject archive = result.toObject();
+			loadContainers();
+			m_driveNames.insert(archive.value("id").toString(), archive.value("name").toString());
+			navigate(vaultPath(archive.value("id").toString()));
+			notify(archive.value("reading").isDouble() ? tr("Reading “%1”: its messages appear as they’re found").arg(name)
+													   : tr("“%1”: files can be copied out of it, not changed in it").arg(name));
+		},
+		5 * 60 * 1000);
 }
 
 void MainWindow::openOutside(const Entry &entry) {
@@ -1338,6 +1387,8 @@ void MainWindow::openIndex(const QModelIndex &index) {
 	if (entry.directory) return navigate(entry.sdPath);
 	// A VeraCrypt container or LUKS image opens inside PrivateDrive, with
 	// its password; in a drive, read only.
+	if (isMailFile(entry) && !inMailbox(entry.sdPath)) return browseArchive(entry);
+	if (entry.localPath.isEmpty() && entry.name.endsWith(".zip", Qt::CaseInsensitive)) return browseArchive(entry);
 	if (isContainerFile(entry)) return openContainer(QJsonObject{{"path", entry.sdPath}}, entry.name);
 	// Pictures, films, music, text and PDFs show here: another app would
 	// keep its own records of them (recent files, thumbnails, saved state).
@@ -1402,6 +1453,12 @@ void MainWindow::contextMenu(const QPoint &globalPos) {
 			menu.addAction(tr("Open as Encrypted Container…"), this, [this, file] {
 				openContainer(QJsonObject{{"path", file.sdPath}}, file.name);
 			});
+		}
+		if (selected.size() == 1 && !selected.first().directory &&
+			(selected.first().name.endsWith(".zip", Qt::CaseInsensitive) || isMailFile(selected.first())) &&
+			!inMailbox(selected.first().sdPath)) {
+			const Entry file = selected.first();
+			menu.addAction(tr("Browse Contents"), this, [this, file] { browseArchive(file); });
 		}
 		menu.addAction(tr("Quick Look"), this, [this] {
 			const QModelIndex current = m_list->selectionModel()->currentIndex();

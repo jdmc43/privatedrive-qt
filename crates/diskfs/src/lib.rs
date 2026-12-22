@@ -92,6 +92,9 @@ pub enum Kind {
 	Ext4,
 	Ntfs,
 	ExFat,
+	/// Archives browsed as folders (crates/archives).
+	Zip,
+	Mail,
 }
 
 impl Kind {
@@ -101,6 +104,8 @@ impl Kind {
 			Kind::Ext4 => "ext4",
 			Kind::Ntfs => "NTFS",
 			Kind::ExFat => "exFAT",
+			Kind::Zip => "zip",
+			Kind::Mail => "mail",
 		}
 	}
 }

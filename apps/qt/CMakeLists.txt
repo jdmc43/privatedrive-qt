@@ -43,7 +43,7 @@ qt_add_executable(privatedrive-qt MACOSX_BUNDLE
 	src/Settings.cpp src/Settings.h
 	src/Intake.cpp src/Intake.h
 	src/Bundle.cpp src/Bundle.h
-	src/Memory.cpp src/Memory.h
+	src/Memory.cpp src/Memory.h src/MessageView.cpp src/MessageView.h
 	src/Columns.cpp src/Columns.h
 	src/Search.cpp src/Search.h
 )

@@ -20,6 +20,10 @@ nothing about you or your files.
 - An encrypted container kept in a drive is read in parts, as they're
   needed, and decrypted in memory. Nothing of it is written to disk, and
   the container is never changed.
+- Zip archives and mailboxes are unpacked in memory, a part at a time.
+  Showing a message fetches nothing from the internet: pictures and styles
+  it links to aren't loaded, and a link opens only after you're shown its
+  whole address and agree.
 - Transfers between in-app drives stream through memory without temporary
   files. If the upload size is unknown and the destination needs it up
   front, PrivateDrive buffers up to 8 MiB in memory or rejects the upload.

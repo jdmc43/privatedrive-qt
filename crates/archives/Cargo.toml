@@ -1,0 +1,23 @@
+[package]
+name = "sd-archives"
+version = "0.1.0"
+description = "Zip archives and mailboxes browsed as read-only filesystems, in process: nothing unpacked to disk."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+crc32fast = "1.4"
+# E-mail (MIME) parsing.
+mail-parser = "=0.11.1"
+memchr = "2.7"
+# Inflating with a state that can be copied, to come back to (see inflate.rs).
+miniz_oxide = "0.8.9"
+sd-diskfs = { path = "../diskfs" }
+sd-veracrypt = { path = "../veracrypt" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

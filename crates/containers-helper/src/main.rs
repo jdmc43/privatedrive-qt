@@ -11,6 +11,8 @@
 //! - `{"op":"open_in_drive","drive":…,"drive_socket":…,
 //!   "drive_authorization":…,"path":…, (the same) }`: a container in an
 //!   opened drive, read through its socket; always read only
+//! - any of these with `"archive":true` and no password: a zip archive or a
+//!   mailbox, browsed read only
 //! - `{"op":"list"}`, `{"op":"disks"}`, `{"op":"close","id":…}`
 //!
 //! Each answer is `{"ok": …}` or `{"error": "…"}`. When standard input
@@ -43,6 +45,8 @@ struct Request {
 	dir: Option<String>,
 	#[serde(default)]
 	id: Option<uuid::Uuid>,
+	#[serde(default)]
+	archive: bool,
 	#[serde(default)]
 	drive: Option<String>,
 	#[serde(default)]
@@ -84,9 +88,10 @@ async fn answer(containers: &mut containers::Containers, request: Request) -> se
 				},
 				_ => None,
 			};
-			match (target, request.password, request.dir) {
+			let password = if request.archive { Some(String::new()) } else { request.password };
+			match (target, password, request.dir) {
 				(Some(target), Some(password), Some(dir)) => containers
-					.open(target, password, request.pim, request.read_only, PathBuf::from(dir))
+					.open(target, password, request.pim, request.read_only, PathBuf::from(dir), request.archive)
 					.await
 					.map(|summary| serde_json::to_value(summary).unwrap_or_default())
 					.map_err(|e| e.to_string()),

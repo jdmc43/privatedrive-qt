@@ -10,7 +10,7 @@ trap 'rm -rf "$out"' EXIT
 one() { "$here/suite.sh" "$1" >"$out/$1" 2>&1; }
 export -f one; export here out
 # One lane for the drive list and the test drive, the rest as they come.
-(for s in drives plain drive inside cancel mount; do one $s; done) &
+(for s in drives plain drive inside archives cancel mount; do one $s; done) &
 printf '%s\n' containers nav stream denied memory media privacy tabs editing intake files columns search terminal newfile view look |
 	xargs -P "${1:-6}" -I{} bash -c 'one {}'
 wait

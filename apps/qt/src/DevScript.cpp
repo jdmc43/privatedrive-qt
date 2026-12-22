@@ -856,6 +856,10 @@ bool MainWindow::check(const QString &what) {
 		// Quick Preview's film player is gone (a moment after it closed).
 		actual = m_preview->holdsPlayer() ? "a player" : "none";
 		pass = !m_preview->holdsPlayer();
+	} else if (key == "message") {
+		// message~text: a mail message's headers, note and text.
+		actual = m_preview->messageText();
+		pass = !actual.isEmpty() && actual.contains(value);
 	} else if (key == "nopicture") {
 		// Quick Preview holds no picture (once closed).
 		actual = m_preview->holdsPicture() ? "a picture" : "none";

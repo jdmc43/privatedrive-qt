@@ -287,9 +287,21 @@ async fn get(fs: &Arc<dyn Filesystem>, path: &str, headers: &header::HeaderMap, 
 	if head || start == end {
 		return Ok(builder.body(Body::empty()).unwrap());
 	}
+	// The first piece before the headers: a file that can't be read (damaged,
+	// or its drive gone) is answered with why, not with a cut connection.
+	let at = path.to_string();
+	let first = blocking(fs, move |fs| {
+		let mut buf = vec![0u8; (end - start).min(CHUNK) as usize];
+		let n = fs.read(&at, start, &mut buf)?;
+		buf.truncate(n);
+		Ok(buf)
+	})
+	.await?;
+	let next = if first.is_empty() { end } else { start + first.len() as u64 };
+	let first = futures::stream::iter([Ok::<_, io::Error>(Bytes::from(first))]);
 	let fs = fs.clone();
 	let path = path.to_string();
-	let pieces = futures::stream::unfold(start, move |at| {
+	let pieces = futures::stream::unfold(next, move |at| {
 		let fs = fs.clone();
 		let path = path.clone();
 		async move {
@@ -314,7 +326,7 @@ async fn get(fs: &Arc<dyn Filesystem>, path: &str, headers: &header::HeaderMap, 
 			}
 		}
 	});
-	Ok(builder.body(Body::from_stream(pieces)).unwrap())
+	Ok(builder.body(Body::from_stream(futures::StreamExt::chain(first, pieces))).unwrap())
 }
 
 async fn put(fs: &Arc<dyn Filesystem>, path: &str, request: Request<Incoming>) -> io::Result<Response<Body>> {

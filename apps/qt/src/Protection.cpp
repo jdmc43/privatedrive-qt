@@ -80,6 +80,19 @@ Protection Protection::of(const QJsonObject &sdPath, const QJsonArray &drives, c
 	for (const QJsonValue &value : containers) {
 		const QJsonObject container = value.toObject();
 		if (container.value("id").toString() != id) continue;
+		// A zip archive or a mailbox encrypts nothing: its files are as
+		// protected as where it's kept.
+		if (container.value("archive").toBool()) {
+			const QString path = container.value("path").toString();
+			const QString drive = container.value("drive").toString();
+			const QJsonObject place = drive.isEmpty()
+										  ? QJsonObject{{"Physical", QJsonObject{{"path", path}}}}
+										  : QJsonObject{{"Cloud", QJsonObject{{"identifier", drive}, {"path", path}}}};
+			protection = of(place, drives, containers);
+			protection.where = QObject::tr("In “%1”: %2").arg(container.value("name").toString(), protection.where);
+			if (protection.storedAt.isEmpty()) protection.storedAt = path;
+			return protection;
+		}
 		protection.encrypted = true;
 		const bool disk = container.value("disk").toBool();
 		protection.where = (disk ? QObject::tr("%1 disk “%2”") : QObject::tr("%1 container “%2”"))

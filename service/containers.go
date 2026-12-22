@@ -255,7 +255,9 @@ func (c *Containers) opened(summary map[string]any) map[string]any {
 		c.openMu.Lock()
 		if c.open[id] == nil {
 			vault := newVault(socket, authorization)
-			if writable, _ := summary["writable"].(bool); drive != "" {
+			if archive, _ := summary["archive"].(bool); archive {
+				vault.readOnly = fmt.Sprintf("“%s” is only shown here: files can be copied out of it, not changed in it", name)
+			} else if writable, _ := summary["writable"].(bool); drive != "" {
 				vault.readOnly = fmt.Sprintf("“%s” is read only, as it's in a drive. To change its files, copy the container out of the drive and open that copy", name)
 			} else if !writable {
 				vault.readOnly = fmt.Sprintf("“%s” is open read only", name)
@@ -308,7 +310,7 @@ func init() {
 		}
 		return map[string]any{"disks": disks}, nil
 	})
-	open := func(op string) handler {
+	open := func(op string, archive bool) handler {
 		return func(s *Service, input json.RawMessage) (any, error) {
 			var in struct {
 				Path     *SdPath `json:"path"`
@@ -343,6 +345,9 @@ func init() {
 			} else {
 				request["device"] = in.Device
 			}
+			if archive {
+				request["archive"], request["password"] = true, ""
+			}
 			dir, err := s.drives.socketsFolder()
 			if err != nil {
 				return nil, err
@@ -365,8 +370,10 @@ func init() {
 			return opened, nil
 		}
 	}
-	register("containers.open", open("open"))
-	register("containers.open_disk", open("open_disk"))
+	register("containers.open", open("open", false))
+	// A zip archive or a mailbox, browsed where it is.
+	register("containers.browse", open("open", true))
+	register("containers.open_disk", open("open_disk", false))
 	register("containers.close", func(s *Service, input json.RawMessage) (any, error) {
 		var in struct {
 			ID string `json:"id"`

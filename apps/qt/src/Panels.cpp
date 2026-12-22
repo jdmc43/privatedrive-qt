@@ -181,9 +181,25 @@ void Sidebar::setDrives(const QJsonArray &drives, const QJsonArray &containers, 
 	}
 	for (const QJsonValue &value : containers) {
 		const QJsonObject container = value.toObject();
-		auto *item = addItem(m_drives, glyph("lock", Color::sidebarInkDull, "fill"), container.value("name").toString(),
+		auto *item = addItem(m_drives, glyph(container.value("archive").toBool() ? "file-zip" : "lock", Color::sidebarInkDull, "fill"), container.value("name").toString(),
 							 "container:" + container.value("id").toString());
 		const bool disk = container.value("disk").toBool();
+		if (container.value("archive").toBool()) {
+			const bool reading = container.value("reading").isDouble();
+			item->setMark(QIcon());
+			item->setStatus((reading ? tr("%1, being read: %2% so far. %3").arg(container.value("format").toString())
+										   .arg(int(container.value("reading").toDouble() * 100))
+							 : container.value("incomplete").toBool()
+								 ? tr("%1, not read to its end: what was found is shown. %2").arg(container.value("format").toString())
+								 : tr("%1, browsed in PrivateDrive’s memory: nothing is unpacked to disk. %2")
+									   .arg(container.value("format").toString()))
+								.arg(Protection::containerPlace(container, drives, containers)),
+							false);
+			item->setContextMenuPolicy(Qt::CustomContextMenu);
+			connect(item, &QWidget::customContextMenuRequested, this,
+					[this, item](const QPoint &at) { emit itemMenu(item->target(), item->mapToGlobal(at)); });
+			continue;
+		}
 		item->setMark(glyph("lock-key-open", Color::accent, "fill"));
 		item->setStatus(tr("%1 %2, open in PrivateDrive only (decrypted in its memory): %3, %4%5%6. %7%8")
 							.arg(container.value("format").toString(), disk ? tr("disk") : tr("container"),

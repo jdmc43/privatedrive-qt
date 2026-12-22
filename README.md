@@ -18,6 +18,10 @@ learns about your files to itself.
   and partitions), decrypted inside PrivateDrive: nothing is mounted. One
   kept in a drive opens there too, read only: only the parts needed are
   fetched, never the whole container.
+- **Zip archives and mailboxes, browsed in place.** A zip in a drive opens as a
+  folder, and a mailbox (mbox, as Google Takeout, Thunderbird and Apple Mail
+  make) as its messages: only what you look at is fetched and unpacked, in
+  memory. Pictures a message links to on the internet are never loaded.
 - **No telemetry, no accounts, no AI.** PrivateDrive talks to the network only
   for the storage you add.
 - **Kept from other apps.** Apps with accessibility access can't read its
@@ -63,6 +67,7 @@ PrivateDrive to Applications.
 | `apps/qt` | The app: Qt Widgets (C++). |
 | `service` | Its background service (Go): files, jobs, drives, containers, on a socket only the app reaches. |
 | `crates/containers-helper` | `sd-containers` (Rust): VeraCrypt and LUKS opened and served for the service. |
+| `crates/archives` | Zip archives and mailboxes as read-only folders, for `sd-containers`. |
 | `crates/veracrypt`, `luks`, `diskfs`, `disks` | VeraCrypt and LUKS volumes, the filesystems inside them, and disks: in process, nothing mounted. |
 | `crates/private-terminal`, `vault-shell`, `vault-client` | The private terminal (macOS): a sandboxed shell for a folder, and a WebAssembly shell (bash, vim, coreutils) for a drive. |
 | `scripts/privatedrive` | Builds: rclone (patched: no temporary files, keys on pipes), the terminal's tools, signing, the release. |

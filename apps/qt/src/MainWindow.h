@@ -76,6 +76,13 @@ private:
 	QJsonObject containerNamed(const QString &id) const;
 	static QJsonObject vaultPath(const QString &id, const QString &path = {});
 	static bool isContainerFile(const Entry &entry);
+	// A mailbox or a message; and whether an entry is one shown already, in
+	// an opened mailbox.
+	static bool isMailFile(const Entry &entry);
+	bool inMailbox(const QJsonObject &sdPath) const;
+	void browseArchive(const Entry &entry);
+	QTimer *m_archiveReading = nullptr;
+	bool m_archiveFilling = false;
 	void openOutside(const Entry &entry);
 	void openTerminal(const QJsonObject &folder);
 	void showTerminal();

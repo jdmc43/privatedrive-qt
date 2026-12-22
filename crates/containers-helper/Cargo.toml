@@ -19,6 +19,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 percent-encoding = "2.3"
 rand = "0.8"
+sd-archives = { path = "../archives" }
 sd-diskfs = { path = "../diskfs" }
 sd-disks = { path = "../disks" }
 sd-luks = { path = "../luks" }

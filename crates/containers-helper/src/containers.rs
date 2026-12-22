@@ -49,6 +49,13 @@ pub struct Summary {
 	/// there.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub drive: Option<String>,
+	/// A zip archive or a mailbox: browsed, not decrypted.
+	pub archive: bool,
+	/// While a mailbox is still being read, how much of it has been.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub reading: Option<f64>,
+	/// Reading it stopped before its end.
+	pub incomplete: bool,
 	/// Its socket, and what a client presents there: for PrivateDrive's
 	/// service, which hands them only to PrivateDrive's own processes.
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -101,6 +108,18 @@ struct Opened {
 	fs: Arc<dyn Filesystem>,
 	server: webdav::Server,
 	dir: PathBuf,
+	progress: Option<Arc<sd_archives::Progress>>,
+}
+
+impl Opened {
+	fn summary(&self) -> Summary {
+		let mut summary = self.summary.clone();
+		if let Some(progress) = &self.progress {
+			summary.reading = progress.reading();
+			summary.incomplete = progress.failed();
+		}
+		summary
+	}
 }
 
 /// A container's decrypted bytes as the device its filesystem is read from.
@@ -222,7 +241,17 @@ pub struct Containers {
 impl Containers {
 	/// Open `target` with its password and serve its files on a socket in
 	/// `dir` (a private folder the service made for it).
-	pub async fn open(&mut self, target: Target, password: String, pim: u32, read_only: bool, dir: PathBuf) -> Result<Summary> {
+	/// An archive has no password, and is read only.
+	pub async fn open(
+		&mut self,
+		target: Target,
+		password: String,
+		pim: u32,
+		read_only: bool,
+		dir: PathBuf,
+		archive: bool,
+	) -> Result<Summary> {
+		let read_only = read_only || archive;
 		let (path, name, device, drive, from) = match &target {
 			Target::File(path) => {
 				let path = std::fs::canonicalize(path)?;
@@ -255,11 +284,12 @@ impl Containers {
 		};
 		if let Some(opened) = self.open.get(&id) {
 			let _ = std::fs::remove_dir(&dir);
-			return Ok(opened.summary.clone());
+			return Ok(opened.summary());
 		}
 		// Key derivation and the filesystem's first reads are blocking work.
 		let runtime = tokio::runtime::Handle::current();
-		let (fs, volume_info) = tokio::task::spawn_blocking(move || -> Result<_> {
+		let file_name = name.clone();
+		let (fs, volume_info, progress) = tokio::task::spawn_blocking(move || -> Result<_> {
 			let (source, writable): (Box<dyn BlockSource>, bool) = match from {
 				Origin::File(path) => {
 					let writable = !read_only && std::fs::OpenOptions::new().write(true).open(&path).is_ok();
@@ -276,11 +306,16 @@ impl Containers {
 					Err(error) => return Err(error.into()),
 				},
 			};
+			if archive {
+				let opened = sd_archives::open(source, &file_name)?;
+				let format = if opened.fs.kind() == sd_diskfs::Kind::Mail { "Mailbox" } else { "Zip archive" };
+				return Ok((opened.fs, (format.into(), String::new(), String::new(), false), opened.progress));
+			}
 			let opened = open_volume(source, password.as_bytes(), pim, !writable);
 			drop(password);
 			let (device, info) = opened?;
 			let fs = sd_diskfs::open(Arc::new(device))?;
-			Ok((fs, info))
+			Ok((fs, info, None))
 		})
 		.await
 		.map_err(|e| Error::Invalid(e.to_string()))??;
@@ -305,10 +340,15 @@ impl Containers {
 			hidden,
 			disk: device.is_some(),
 			drive,
+			archive,
+			reading: None,
+			incomplete: false,
 			socket: Some(socket.to_string_lossy().into_owned()),
 			authorization: Some(authorization),
 		};
-		self.open.insert(id, Opened { summary: summary.clone(), device, fs, server, dir });
+		let opened = Opened { summary, device, fs, server, dir, progress };
+		let summary = opened.summary();
+		self.open.insert(id, opened);
 		Ok(summary)
 	}
 
@@ -337,7 +377,7 @@ impl Containers {
 				let _ = finish(opened).await;
 			}
 		}
-		let mut open: Vec<_> = self.open.values().map(|o| o.summary.clone()).collect();
+		let mut open: Vec<_> = self.open.values().map(Opened::summary).collect();
 		open.sort_by(|a, b| a.name.cmp(&b.name));
 		open
 	}
