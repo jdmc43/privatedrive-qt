@@ -22,7 +22,7 @@ fn wordy(len: usize) -> Vec<u8> {
 }
 
 fn mount(path: &Path) -> io::Result<sd_archives::Opened> {
-	open(Box::new(std::fs::File::open(path)?), path.file_name().unwrap().to_str().unwrap())
+	open(Box::new(std::fs::File::open(path)?), path.file_name().unwrap().to_str().unwrap(), &|_, _| {})
 }
 
 fn read(fs: &dyn Filesystem, path: &str) -> io::Result<Vec<u8>> {

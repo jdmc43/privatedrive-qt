@@ -27,9 +27,15 @@ pub trait BlockSource: Send + Sync {
 	fn flush(&self) -> io::Result<()> {
 		Ok(())
 	}
+	/// These bytes will be read soon: a far source starts fetching them.
+	fn prefetch(&self, _offset: u64, _len: u64) {}
 }
 
 impl<T: BlockSource + ?Sized> BlockSource for &T {
+	fn prefetch(&self, offset: u64, len: u64) {
+		(**self).prefetch(offset, len)
+	}
+
 	fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
 		(**self).read_at(offset, buf)
 	}
@@ -48,6 +54,10 @@ impl<T: BlockSource + ?Sized> BlockSource for &T {
 }
 
 impl<T: BlockSource + ?Sized> BlockSource for Box<T> {
+	fn prefetch(&self, offset: u64, len: u64) {
+		(**self).prefetch(offset, len)
+	}
+
 	fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
 		(**self).read_at(offset, buf)
 	}
@@ -256,6 +266,14 @@ impl<S: BlockSource> Volume<S> {
 		}
 		let sector = SECTOR as u64;
 		Ok((offset / sector * sector, end.div_ceil(sector) * sector))
+	}
+
+	/// These bytes of the volume's data will be read soon.
+	pub fn prefetch(&self, offset: u64, len: u64) {
+		let len = len.min(self.len().saturating_sub(offset));
+		if len > 0 {
+			self.source.prefetch(self.header.data_start + offset, len);
+		}
 	}
 
 	/// Read decrypted bytes at `offset` in the volume's data.

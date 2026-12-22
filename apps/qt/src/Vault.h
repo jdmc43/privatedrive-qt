@@ -8,6 +8,7 @@
 #include <QIODevice>
 #include <QString>
 
+#include <atomic>
 #include <functional>
 #include <optional>
 
@@ -57,10 +58,13 @@ std::optional<QList<Listed>> list(const Access &access, const QString &folder);
 // than the range, or `limit` bytes; one that would is refused (an error)
 // rather than read, as is one that doesn't match the range asked for or
 // ends early.
-Reply get(const Access &access, const QString &path, qint64 first = -1, qint64 last = -1, qint64 limit = ReadLimit);
+// `sofar` is told how many bytes have come.
+Reply get(const Access &access, const QString &path, qint64 first = -1, qint64 last = -1, qint64 limit = ReadLimit,
+		  std::atomic<qint64> *sofar = nullptr);
 // Any request (HEAD to ask whether a file is there, PUT to write one), blocking.
 Reply send(const Access &access, const QByteArray &method, const QString &path, const QByteArray &body = {},
-		   qint64 first = -1, qint64 last = -1, qint64 limit = ReadLimit, const QByteArray &headers = {});
+		   qint64 first = -1, qint64 last = -1, qint64 limit = ReadLimit, const QByteArray &headers = {},
+		   std::atomic<qint64> *sofar = nullptr);
 
 #ifdef PD_DEV_HOOKS
 // Development: answers a fake drive gives that break the rules (a range
@@ -89,6 +93,8 @@ public:
 	bool open(OpenMode mode) override;
 	bool isSequential() const override { return false; }
 	qint64 size() const override { return m_size; }
+	// Told how far into the file has been read.
+	void setSofar(std::shared_ptr<std::atomic<qint64>> sofar) { m_sofar = std::move(sofar); }
 	// Reads end now (a read waiting on the network fails), and the blocks
 	// are dropped.
 	void abort();
@@ -103,6 +109,7 @@ private:
 	QString m_path;
 	qint64 m_size = -1;
 	std::shared_ptr<Shared> m_shared;
+	std::shared_ptr<std::atomic<qint64>> m_sofar;
 };
 
 } // namespace Vault

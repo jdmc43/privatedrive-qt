@@ -17,6 +17,7 @@ use crate::{
 };
 
 /// The folder of an archive with a million files is some 100 MB.
+const TAIL: u64 = 512 * 1024;
 const LARGEST_FOLDER: u64 = 256 << 20;
 /// Files whose inflating is remembered (see inflate.rs).
 const REMEMBERED: usize = 6;
@@ -76,10 +77,11 @@ fn dos_time(date: u64, time: u64) -> Option<SystemTime> {
 
 /// Where the archive's folder is: its offset, its length, and how far
 /// everything is from where it says (something was put before the archive).
-fn folder(source: &dyn BlockSource, len: u64) -> io::Result<(u64, u64, u64)> {
+fn folder(source: &dyn BlockSource, len: u64) -> io::Result<(u64, u64, u64, Vec<u8>)> {
 	const NOT_ZIP: &str = "this isn't a zip archive, or it's incomplete";
-	// Its end, before a comment of up to 64 KB.
-	let tail_len = len.min(22 + 65_535 + 20);
+	// Its end, before a comment of up to 64 KB; with more than that, often
+	// the whole list, in one read.
+	let tail_len = len.min(TAIL);
 	let mut tail = vec![0; tail_len as usize];
 	source.read_at(len - tail_len, &mut tail)?;
 	let end = (0..tail.len().saturating_sub(21))
@@ -114,18 +116,30 @@ fn folder(source: &dyn BlockSource, len: u64) -> io::Result<(u64, u64, u64)> {
 	}
 	let start = folder_end.checked_sub(size).ok_or_else(|| invalid(NOT_ZIP))?;
 	let shift = start.checked_sub(offset).ok_or_else(|| invalid(NOT_ZIP))?;
-	Ok((start, size, shift))
+	Ok((start, size, shift, tail))
 }
 
 impl Zip {
-	pub(crate) fn open(source: Arc<dyn BlockSource>) -> io::Result<Self> {
+	pub(crate) fn open(source: Arc<dyn BlockSource>, told: &dyn Fn(u64, u64)) -> io::Result<Self> {
 		let len = source.len()?;
-		let (start, size, shift) = folder(&*source, len)?;
+		let (start, size, shift, tail) = folder(&*source, len)?;
 		if size > LARGEST_FOLDER {
 			return Err(invalid("this archive holds too many files to show"));
 		}
 		let mut listed = vec![0; size as usize];
-		source.read_at(start, &mut listed)?;
+		// What isn't in the tail read already, a piece at a time.
+		let tail_start = len - tail.len() as u64;
+		let missing = tail_start.saturating_sub(start).min(size) as usize;
+		source.prefetch(start, missing as u64);
+		for piece in (0..missing).step_by(256 * 1024) {
+			told(piece as u64, size);
+			let end = (piece + 256 * 1024).min(missing);
+			source.read_at(start + piece as u64, &mut listed[piece..end])?;
+		}
+		let from = (start + missing as u64 - tail_start) as usize;
+		let rest = listed.len() - missing;
+		listed[missing..].copy_from_slice(tail.get(from..from + rest).ok_or_else(|| invalid("this archive's folder is damaged"))?);
+		told(size, size);
 		let mut files = HashMap::new();
 		let mut empty = Vec::new();
 		let mut at = 0;
@@ -304,6 +318,28 @@ impl Filesystem for Zip {
 				};
 				Err(invalid(format!("this file is compressed with {method} in its archive, which PrivateDrive can't read yet")))
 			}
+		}
+	}
+
+	fn prefetch(&self, path: &str, offset: u64, len: u64) {
+		let Some(file) = self.files.get(&normalize(path)) else { return };
+		if file.locked || offset >= file.size {
+			return;
+		}
+		// Its own header, then its bytes; of a deflated file, about the part
+		// that holds them.
+		let (from, len) = match file.method {
+			0 => (offset, len.min(file.size - offset)),
+			_ => {
+				let part = |at: u64| (u128::from(at) * u128::from(file.packed) / u128::from(file.size)) as u64;
+				let from = part(offset);
+				(from, part(offset.saturating_add(len).min(file.size)) - from)
+			}
+		};
+		if offset == 0 {
+			self.source.prefetch(file.header, 30 + 200 + len);
+		} else {
+			self.source.prefetch(file.header + 30 + from, len + 200);
 		}
 	}
 

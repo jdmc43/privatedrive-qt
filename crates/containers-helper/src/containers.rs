@@ -11,7 +11,7 @@ use std::{
 	collections::HashMap,
 	io,
 	path::{Path, PathBuf},
-	sync::Arc,
+	sync::{atomic::Ordering, Arc},
 };
 
 use base64::Engine as _;
@@ -21,7 +21,10 @@ use sd_veracrypt::{BlockSource, OpenOptions, Volume};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::{remote::Remote, webdav};
+use crate::{
+	remote::{Inside, Opening, Remote},
+	webdav,
+};
 
 /// An opened container, as the app sees it.
 #[derive(Debug, Clone, Serialize)]
@@ -109,6 +112,8 @@ struct Opened {
 	server: webdav::Server,
 	dir: PathBuf,
 	progress: Option<Arc<sd_archives::Progress>>,
+	/// Counts what its drive sends.
+	opening: Arc<Opening>,
 }
 
 impl Opened {
@@ -179,6 +184,13 @@ impl Device for VolumeDevice {
 			Self::Luks(volume) => volume.flush().map_err(luks_io),
 		}
 	}
+
+	fn prefetch(&self, offset: u64, len: u64) {
+		match self {
+			Self::VeraCrypt(volume) => volume.prefetch(offset, len),
+			Self::Luks(volume) => volume.prefetch(offset, len),
+		}
+	}
 }
 
 /// The same id for the same file each time it's opened in this run.
@@ -201,6 +213,8 @@ enum Origin {
 	File(PathBuf),
 	Disk(DiskCandidate),
 	Drive(sd_vault_client::VaultClient, String),
+	/// In a container this process has open.
+	Inside(Arc<dyn Filesystem>, String),
 }
 
 /// The volume in `source`: LUKS has a header anyone can recognise;
@@ -250,6 +264,7 @@ impl Containers {
 		read_only: bool,
 		dir: PathBuf,
 		archive: bool,
+		opening: Arc<Opening>,
 	) -> Result<Summary> {
 		let read_only = read_only || archive;
 		let (path, name, device, drive, from) = match &target {
@@ -275,7 +290,15 @@ impl Containers {
 				let client = sd_vault_client::VaultClient::with_authorization(socket.clone(), authorization);
 				let path = sd_vault_client::normalize(path);
 				let name = path.rsplit('/').next().unwrap_or_default().to_string();
-				(path.clone(), name, None, Some(drive.clone()), Origin::Drive(client, path))
+				let origin = match Uuid::parse_str(drive).ok().and_then(|id| self.open.get(&id)) {
+					Some(outer) => {
+						let before = outer.opening.sent();
+						*opening.through.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((outer.opening.clone(), before));
+						Origin::Inside(outer.fs.clone(), path.clone())
+					}
+					None => Origin::Drive(client, path.clone()),
+				};
+				(path, name, None, Some(drive.clone()), origin)
 			}
 		};
 		let id = match &drive {
@@ -289,6 +312,7 @@ impl Containers {
 		// Key derivation and the filesystem's first reads are blocking work.
 		let runtime = tokio::runtime::Handle::current();
 		let file_name = name.clone();
+		let counted = opening.clone();
 		let (fs, volume_info, progress) = tokio::task::spawn_blocking(move || -> Result<_> {
 			let (source, writable): (Box<dyn BlockSource>, bool) = match from {
 				Origin::File(path) => {
@@ -296,7 +320,14 @@ impl Containers {
 					let file = std::fs::File::options().read(true).write(writable).open(&path)?;
 					(Box::new(file), writable)
 				}
-				Origin::Drive(client, path) => (Box::new(Remote::open(client, &path, runtime)?), false),
+				Origin::Drive(client, path) => (Box::new(Remote::open(client, &path, runtime, opening.clone())?), false),
+				Origin::Inside(fs, path) => {
+					let entry = fs.stat(&path)?;
+					if entry.is_dir {
+						return Err(Error::Invalid(format!("{path} is a folder")));
+					}
+					(Box::new(Inside { fs, path, len: entry.size, opening: opening.clone() }), false)
+				}
 				Origin::Disk(candidate) => match sd_disks::open(&candidate, !read_only) {
 					Ok(source) => (source, !read_only),
 					// A write-protected card or disk: read it.
@@ -307,7 +338,10 @@ impl Containers {
 				},
 			};
 			if archive {
-				let opened = sd_archives::open(source, &file_name)?;
+				let opened = sd_archives::open(source, &file_name, &|done, total| {
+					opening.done.store(done, Ordering::Relaxed);
+					opening.total.store(total, Ordering::Relaxed);
+				})?;
 				let format = if opened.fs.kind() == sd_diskfs::Kind::Mail { "Mailbox" } else { "Zip archive" };
 				return Ok((opened.fs, (format.into(), String::new(), String::new(), false), opened.progress));
 			}
@@ -346,7 +380,7 @@ impl Containers {
 			socket: Some(socket.to_string_lossy().into_owned()),
 			authorization: Some(authorization),
 		};
-		let opened = Opened { summary, device, fs, server, dir, progress };
+		let opened = Opened { summary, device, fs, server, dir, progress, opening: counted };
 		let summary = opened.summary();
 		self.open.insert(id, opened);
 		Ok(summary)

@@ -8,7 +8,7 @@ use std::{
 	time::SystemTime,
 };
 
-use crate::{components, paged::Paged, split, Device, DeviceIo, Entry, Filesystem, Kind};
+use crate::{components, paged::Paged, split, Device, DeviceIo, Entry, Extent, Filesystem, Kind};
 
 type FatFs = fatfs::FileSystem<DeviceIo>;
 
@@ -103,6 +103,13 @@ impl Filesystem for Fat {
 			return Ok(Entry { name: String::new(), is_dir: true, size: 0, modified: None });
 		}
 		self.with(|fs| find(fs, path))
+	}
+
+	fn extents(&self, path: &str) -> io::Result<Option<Vec<Extent>>> {
+		self.with(|fs| {
+			let extents = fs.root_dir().open_file(&relative(path))?.extents()?;
+			Ok(Some(extents.into_iter().map(|(at, device, len)| Extent { at, device: Some(device), len }).collect()))
+		})
 	}
 
 	fn read(&self, path: &str, offset: u64, buf: &mut [u8]) -> io::Result<usize> {

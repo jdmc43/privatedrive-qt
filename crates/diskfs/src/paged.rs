@@ -117,6 +117,10 @@ impl Device for Paged {
 	fn flush(&self) -> io::Result<()> {
 		self.device.flush()
 	}
+
+	fn prefetch(&self, offset: u64, len: u64) {
+		self.device.prefetch(offset, len)
+	}
 }
 
 #[cfg(test)]

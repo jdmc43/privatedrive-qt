@@ -91,6 +91,35 @@ impl<'a, T: ReadWriteSeek> File<'a, T> {
         }
     }
 
+    /// Where the file's clusters are: (place in the file, place on the
+    /// device, length), in order, neighbouring clusters together. The last
+    /// piece reaches to the end of its cluster.
+    pub fn extents(&self) -> io::Result<Vec<(u64, u64, u64)>> {
+        let mut out: Vec<(u64, u64, u64)> = Vec::new();
+        let first = match self.first_cluster {
+            Some(first) => first,
+            None => return Ok(out),
+        };
+        let size = u64::from(self.fs.cluster_size());
+        let length = self.entry.as_ref().and_then(|e| e.inner().size()).map_or(0, u64::from);
+        let mut at = 0;
+        let mut clusters = self.fs.cluster_iter(first);
+        let mut cluster = Some(first);
+        while let Some(n) = cluster {
+            if at >= length {
+                break;
+            }
+            let device = self.fs.offset_from_cluster(n);
+            match out.last_mut() {
+                Some(last) if last.1 + last.2 == device => last.2 += size,
+                _ => out.push((at, device, size)),
+            }
+            at += size;
+            cluster = clusters.next().transpose()?;
+        }
+        Ok(out)
+    }
+
     fn flush_dir_entry(&mut self) -> io::Result<()> {
         if let Some(ref mut e) = self.entry {
             e.flush(self.fs)?;

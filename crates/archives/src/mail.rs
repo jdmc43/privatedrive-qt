@@ -264,6 +264,7 @@ impl Shared {
 		let mut at = 0;
 		while at < len && !self.closed.load(Ordering::Relaxed) {
 			let count = (len - at).min(PIECE as u64) as usize;
+			self.source.prefetch(at, (len - at).min(8 * PIECE as u64));
 			self.source.read_at(at, &mut piece[..count])?;
 			at += count as u64;
 			scan.add(&piece[..count], at == len, &mut |start, end, head| self.index().add(start, end, head));

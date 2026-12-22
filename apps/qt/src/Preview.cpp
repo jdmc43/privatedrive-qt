@@ -210,6 +210,14 @@ Preview::Preview(Daemon *daemon, QWidget *parent) : QWidget(parent), m_daemon(da
 	m_loading = new QLabel(tr("Loading…"));
 	m_loading->setObjectName("emptyNote");
 	m_loading->setAlignment(Qt::AlignCenter);
+	m_loadingTimer = new QTimer(this);
+	m_loadingTimer->setInterval(300);
+	connect(m_loadingTimer, &QTimer::timeout, this, [this] {
+		if (m_stack->currentWidget() != m_loading) return m_loadingTimer->stop();
+		const auto size = [](qint64 bytes) { return QLocale().formattedDataSize(bytes, 1, QLocale::DataSizeSIFormat); };
+		const qint64 sofar = m_sofar ? std::min(m_sofar->load(), m_entry.size) : 0;
+		m_loading->setText(sofar > 0 ? tr("Loading… %1 of %2").arg(size(sofar), size(m_entry.size)) : tr("Loading…"));
+	});
 	m_stack->addWidget(m_loading);
 	m_image = new ImageView;
 	m_imageArea = new QScrollArea;
@@ -414,8 +422,9 @@ void Preview::loadImage(const Entry &entry) {
 	Vault::access(m_daemon, driveOf(entry), [self, request, entry, show](std::optional<Vault::Access> access, const QString &error) {
 		if (!self || request != self->m_request) return;
 		if (!access) return self->showOther(entry, error);
-		QThreadPool::globalInstance()->start([access, path = pathOf(entry), show] {
+		QThreadPool::globalInstance()->start([access, path = pathOf(entry), show, sofar = self->m_sofar] {
 			Vault::Device device(*access, path, Vault::Device::measure(*access, path));
+			device.setSofar(sofar);
 			if (!device.open(QIODevice::ReadOnly)) return show({});
 			QImageReader reader(&device);
 			show(Memory::decodeWithin(reader, PictureBytes, 60000));
@@ -504,8 +513,8 @@ void Preview::loadBytes(const Entry &entry, qint64 limit, std::function<void(con
 	Vault::access(m_daemon, driveOf(entry), [self, request, entry, limit, show](std::optional<Vault::Access> access, const QString &error) {
 		if (!self || request != self->m_request) return;
 		if (!access) return self->showOther(entry, error);
-		QThreadPool::globalInstance()->start([self, request, entry, limit, show, access] {
-			const Vault::Reply reply = Vault::get(*access, pathOf(entry), 0, limit - 1);
+		QThreadPool::globalInstance()->start([self, request, entry, limit, show, access, sofar = self->m_sofar] {
+			const Vault::Reply reply = Vault::get(*access, pathOf(entry), 0, limit - 1, Vault::ReadLimit, sofar.get());
 			QMetaObject::invokeMethod(self, [self, request, entry, reply, show] {
 				if (!self || request != self->m_request) return;
 				if (!reply.error.isEmpty()) return self->showOther(entry, reply.error);
@@ -533,6 +542,9 @@ void Preview::showEntry(Entry shown) {
 	m_title->setText(entry.name);
 	m_protection->setProtection(m_protectionOf ? m_protectionOf(entry) : Protection{});
 	m_outside->setVisible(!entry.localPath.isEmpty());
+	m_loading->setText(tr("Loading…"));
+	m_sofar = std::make_shared<std::atomic<qint64>>(0);
+	m_loadingTimer->start();
 	m_stack->setCurrentWidget(m_loading);
 	setFocus();
 	const QString kind = FileModel::kindOf(entry);

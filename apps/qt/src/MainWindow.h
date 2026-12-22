@@ -83,6 +83,8 @@ private:
 	void browseArchive(const Entry &entry);
 	QTimer *m_archiveReading = nullptr;
 	bool m_archiveFilling = false;
+	bool m_opening = false;
+	int m_openings = 0;
 	void openOutside(const Entry &entry);
 	void openTerminal(const QJsonObject &folder);
 	void showTerminal();

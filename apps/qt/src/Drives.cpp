@@ -1,6 +1,7 @@
 #include "Drives.h"
 
 #include "Daemon.h"
+#include "OpeningSheet.h"
 #include "Passphrase.h"
 #include "Platform.h"
 #include "Rpc.h"
@@ -1006,19 +1007,32 @@ ContainerSheet::ContainerSheet(Daemon *daemon, const QJsonObject &target, const 
 	rows->addWidget(m_checking);
 	addContent(rows);
 	setMinimumWidth(480);
+	auto *progress = new OpeningProgress(daemon, this);
+	connect(progress, &OpeningProgress::changed, this, [this, text = m_checking->text()](const QString &sent, double) {
+		// Only what its drive sent: nothing else is known of a container.
+		const QString from = sent.section('\n', 1);
+		if (!from.isEmpty()) m_checking->setText(text + "  " + from);
+	});
+	// Closed while it opens: it stops.
+	connect(this, &QDialog::rejected, this, [daemon, this] {
+		if (busy()) Rpc::action(daemon, "containers.cancel", {}, QJsonObject{}, [](const QJsonValue &, const QString &) {});
+	});
 
-	connect(this, &Sheet::submitted, this, [this, disk](const QString &password) {
+	connect(this, &Sheet::submitted, this, [this, disk, progress](const QString &password) {
 		if (password.isEmpty()) return;
 		setError({});
 		setBusy(true);
 		m_checking->show();
+		if (!disk) progress->start();
 		QJsonObject input{{"password", password}, {"pim", m_pim->text().toInt()}, {"read_only", m_readOnly->isChecked()}};
 		if (disk) input.insert("device", m_target.value("device"));
 		else input.insert("path", m_target.value("path"));
 		QPointer<ContainerSheet> self(this);
+		QPointer<OpeningProgress> going(progress);
 		Rpc::action(m_daemon, disk ? "containers.open_disk" : "containers.open", {}, input,
-					[self](const QJsonValue &result, const QString &error) {
+					[self, going](const QJsonValue &result, const QString &error) {
 						if (!self) return;
+						if (going) going->stop();
 						self->setBusy(false);
 						self->m_checking->hide();
 						if (!error.isEmpty()) return self->setError(Rpc::readable(error));

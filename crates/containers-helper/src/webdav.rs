@@ -18,6 +18,8 @@ use sd_diskfs::{Entry, Filesystem};
 use tokio::net::UnixListener;
 
 const CHUNK: u64 = 1024 * 1024;
+/// Of a file being sent, asked for this far ahead.
+const AHEAD: u64 = 8 << 20;
 
 /// Characters escaped in an href path segment.
 const SEGMENT: &AsciiSet = &CONTROLS
@@ -291,6 +293,7 @@ async fn get(fs: &Arc<dyn Filesystem>, path: &str, headers: &header::HeaderMap, 
 	// or its drive gone) is answered with why, not with a cut connection.
 	let at = path.to_string();
 	let first = blocking(fs, move |fs| {
+		fs.prefetch(&at, start, (end - start).min(AHEAD));
 		let mut buf = vec![0u8; (end - start).min(CHUNK) as usize];
 		let n = fs.read(&at, start, &mut buf)?;
 		buf.truncate(n);
@@ -310,6 +313,7 @@ async fn get(fs: &Arc<dyn Filesystem>, path: &str, headers: &header::HeaderMap, 
 			}
 			let len = (end - at).min(CHUNK) as usize;
 			let piece = blocking(&fs, move |fs| {
+				fs.prefetch(&path, at, (end - at).min(AHEAD));
 				let mut buf = vec![0u8; len];
 				let n = fs.read(&path, at, &mut buf)?;
 				buf.truncate(n);

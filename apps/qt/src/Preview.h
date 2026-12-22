@@ -83,6 +83,9 @@ private:
 	void loadImage(const Entry &entry);
 	void loadPdfInBlocks(const Entry &entry);
 	void loadMessage(const Entry &entry);
+	// How much of the file being loaded has come, told while it's awaited.
+	std::shared_ptr<std::atomic<qint64>> m_sofar;
+	QTimer *m_loadingTimer = nullptr;
 	// Closes; from an attachment, back to its message.
 	void leave();
 	std::function<bool(const Entry &)> m_isMessage;

@@ -15,6 +15,11 @@
 //!   mailbox, browsed read only
 //! - `{"op":"list"}`, `{"op":"disks"}`, `{"op":"close","id":…}`
 //!
+//! While one opens, how it's going comes every third of a second:
+//! `{"progress":{"fetched":…,"done":…,"total":…}}` (bytes the drive sent; of
+//! an archive's list of files, how much is read). `{"op":"cancel"}` then ends
+//! it, and has no answer of its own.
+//!
 //! Each answer is `{"ok": …}` or `{"error": "…"}`. When standard input
 //! closes (the service is gone, however it ended), every container is closed
 //! (flushed, its filesystem marked clean) and this program ends.
@@ -23,7 +28,12 @@ mod containers;
 mod remote;
 mod webdav;
 
-use std::path::PathBuf;
+use std::{
+	collections::VecDeque,
+	path::PathBuf,
+	sync::{atomic::Ordering, Arc},
+	time::Duration,
+};
 
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -60,9 +70,51 @@ async fn main() {
 	let mut containers = containers::Containers::default();
 	let mut lines = BufReader::new(tokio::io::stdin()).lines();
 	let mut out = tokio::io::stdout();
-	while let Ok(Some(line)) = lines.next_line().await {
+	// What came while something else was being answered.
+	let mut waiting = VecDeque::new();
+	loop {
+		let line = match waiting.pop_front() {
+			Some(line) => line,
+			None => match lines.next_line().await {
+				Ok(Some(line)) => line,
+				_ => break,
+			},
+		};
 		let answer = match serde_json::from_str::<Request>(&line) {
-			Ok(request) => answer(&mut containers, request).await,
+			Ok(request) if request.op == "cancel" => continue,
+			Ok(request) => {
+				let opening = Arc::new(remote::Opening::default());
+				let shows = request.op.starts_with("open");
+				let mut ended = false;
+				let answer = answer(&mut containers, request, opening.clone());
+				tokio::pin!(answer);
+				let mut tick = tokio::time::interval(Duration::from_millis(330));
+				tick.tick().await;
+				let answer = loop {
+					tokio::select! {
+						answer = &mut answer => break answer,
+						_ = tick.tick(), if shows => {
+							let of = |n: &std::sync::atomic::AtomicU64| n.load(Ordering::Relaxed);
+							let progress = serde_json::json!({ "progress": {
+								"fetched": opening.sent(), "done": of(&opening.done), "total": of(&opening.total),
+							}});
+							let _ = out.write_all(format!("{progress}\n").as_bytes()).await;
+							let _ = out.flush().await;
+						}
+						line = lines.next_line(), if !ended => match line {
+							Ok(Some(line)) if line.contains("\"cancel\"") => opening.cancelled.store(true, Ordering::Relaxed),
+							Ok(Some(line)) => waiting.push_back(line),
+							// The service is gone: nobody waits for this.
+							_ => {
+								ended = true;
+								opening.cancelled.store(true, Ordering::Relaxed);
+							}
+						},
+					}
+				};
+				opening.opened.store(true, Ordering::Relaxed);
+				answer
+			}
 			Err(error) => serde_json::json!({ "error": format!("unreadable request: {error}") }),
 		};
 		let mut text = answer.to_string();
@@ -74,7 +126,7 @@ async fn main() {
 	containers.close_all().await;
 }
 
-async fn answer(containers: &mut containers::Containers, request: Request) -> serde_json::Value {
+async fn answer(containers: &mut containers::Containers, request: Request, opening: Arc<remote::Opening>) -> serde_json::Value {
 	let result: Result<serde_json::Value, String> = match request.op.as_str() {
 		"open" | "open_disk" | "open_in_drive" => {
 			let target = match (request.op.as_str(), request.path, request.device) {
@@ -91,7 +143,7 @@ async fn answer(containers: &mut containers::Containers, request: Request) -> se
 			let password = if request.archive { Some(String::new()) } else { request.password };
 			match (target, password, request.dir) {
 				(Some(target), Some(password), Some(dir)) => containers
-					.open(target, password, request.pim, request.read_only, PathBuf::from(dir), request.archive)
+					.open(target, password, request.pim, request.read_only, PathBuf::from(dir), request.archive, opening)
 					.await
 					.map(|summary| serde_json::to_value(summary).unwrap_or_default())
 					.map_err(|e| e.to_string()),

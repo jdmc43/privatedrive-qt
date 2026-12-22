@@ -12,6 +12,7 @@
 //!
 //! Paths are `/`-separated from the volume's root (`/` is the root).
 
+mod direct;
 mod exfat;
 mod ext4;
 mod fat;
@@ -33,6 +34,8 @@ pub trait Device: Send + Sync {
 	fn flush(&self) -> io::Result<()> {
 		Ok(())
 	}
+	/// These bytes will be read soon: a far device starts fetching them.
+	fn prefetch(&self, _offset: u64, _len: u64) {}
 }
 
 /// A device as a seekable stream, for filesystem libraries.
@@ -86,6 +89,15 @@ pub struct Entry {
 	pub modified: Option<SystemTime>,
 }
 
+/// A piece of a file: `len` bytes `at` in it, `device` bytes into the device,
+/// or nowhere there (they're zeros).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Extent {
+	pub at: u64,
+	pub device: Option<u64>,
+	pub len: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
 	Fat,
@@ -119,6 +131,13 @@ pub trait Filesystem: Send + Sync {
 	fn stat(&self, path: &str) -> io::Result<Entry>;
 	/// Bytes read at `offset`; fewer than asked at the end of the file.
 	fn read(&self, path: &str, offset: u64, buf: &mut [u8]) -> io::Result<usize>;
+	/// Where a file's bytes are on the device, in order, when that's all it
+	/// takes to read them.
+	fn extents(&self, _path: &str) -> io::Result<Option<Vec<Extent>>> {
+		Ok(None)
+	}
+	/// These bytes of a file will be read soon.
+	fn prefetch(&self, _path: &str, _offset: u64, _len: u64) {}
 	/// Write at `offset`, extending the file (with zeros if past its end).
 	fn write(&self, path: &str, offset: u64, data: &[u8]) -> io::Result<()>;
 	/// A new empty file; `AlreadyExists` if there's one.
@@ -144,13 +163,15 @@ pub trait Filesystem: Send + Sync {
 pub fn open(device: Arc<dyn Device>) -> io::Result<Arc<dyn Filesystem>> {
 	let mut head = vec![0u8; 2048.min(device.len() as usize)];
 	device.read_at(0, &mut head)?;
-	match detect(&head) {
-		Some(Detected::Ext) => Ok(Arc::new(ext4::Ext4::open(device)?)),
-		Some(Detected::Fat) => Ok(Arc::new(fat::Fat::open(device)?)),
-		Some(Detected::Ntfs) => Ok(Arc::new(ntfs::Ntfs::open(device)?)),
-		Some(Detected::ExFat) => Ok(Arc::new(exfat::ExFat::open(device)?)),
-		None => Err(unsupported("no filesystem PrivateDrive knows on this volume")),
-	}
+	let straight = device.clone();
+	let fs: Arc<dyn Filesystem> = match detect(&head) {
+		Some(Detected::Ext) => Arc::new(ext4::Ext4::open(device)?),
+		Some(Detected::Fat) => Arc::new(fat::Fat::open(device)?),
+		Some(Detected::Ntfs) => Arc::new(ntfs::Ntfs::open(device)?),
+		Some(Detected::ExFat) => Arc::new(exfat::ExFat::open(device)?),
+		None => return Err(unsupported("no filesystem PrivateDrive knows on this volume")),
+	};
+	Ok(if fs.is_writable() { fs } else { Arc::new(direct::Direct::new(fs, straight)) })
 }
 
 fn unsupported(message: &str) -> io::Error {

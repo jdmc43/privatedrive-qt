@@ -12,6 +12,7 @@
 #include "Search.h"
 #include "Jobs.h"
 #include "Memory.h"
+#include "OpeningSheet.h"
 #include "Panels.h"
 #include "Platform.h"
 #include "Preview.h"
@@ -1073,20 +1074,32 @@ bool MainWindow::inMailbox(const QJsonObject &sdPath) const {
 // A zip archive or a mailbox opened as a place, read only: what's looked at
 // is unpacked in memory, wherever the file is.
 void MainWindow::browseArchive(const Entry &entry) {
+	if (m_opening) return notify(tr("Something else is opening: cancel that first, or wait for it"));
+	m_opening = true;
 	notify(tr("Opening “%1”…").arg(entry.name));
+	// How it's going, once it's taken a moment.
+	auto sheet = std::make_shared<QPointer<OpeningSheet>>();
+	QTimer::singleShot(500, this, [this, sheet, name = entry.name, opening = ++m_openings] {
+		if (!m_opening || opening != m_openings) return;
+		*sheet = new OpeningSheet(&m_daemon, name, this);
+		(*sheet)->open();
+	});
 	Rpc::action(
 		&m_daemon, "containers.browse", {}, QJsonObject{{"path", entry.sdPath}},
-		[this, name = entry.name](const QJsonValue &result, const QString &error) {
+		[this, name = entry.name, sheet](const QJsonValue &result, const QString &error) {
+			m_opening = false;
+			if (*sheet) (*sheet)->finish();
+			if (error.contains("cancelled")) return notify(tr("“%1” wasn’t opened").arg(name));
 			if (!error.isEmpty()) {
 				// Said where it's seen: nothing else shows it didn't open.
 				notify(tr("Couldn’t open “%1”").arg(name));
-				auto *sheet = new Sheet(this, tr("Couldn’t open “%1”").arg(name), {}, tr("OK"));
-				sheet->setAttribute(Qt::WA_DeleteOnClose);
+				auto *problem = new Sheet(this, tr("Couldn’t open “%1”").arg(name), {}, tr("OK"));
+				problem->setAttribute(Qt::WA_DeleteOnClose);
 				QString why = Rpc::readable(error);
 				if (!why.isEmpty()) why[0] = why[0].toUpper();
-				sheet->setMessage(why);
-				connect(sheet, &Sheet::submitted, sheet, &QDialog::accept);
-				return sheet->open();
+				problem->setMessage(why);
+				connect(problem, &Sheet::submitted, problem, &QDialog::accept);
+				return problem->open();
 			}
 			const QJsonObject archive = result.toObject();
 			loadContainers();
@@ -1095,7 +1108,7 @@ void MainWindow::browseArchive(const Entry &entry) {
 			notify(archive.value("reading").isDouble() ? tr("Reading “%1”: its messages appear as they’re found").arg(name)
 													   : tr("“%1”: files can be copied out of it, not changed in it").arg(name));
 		},
-		5 * 60 * 1000);
+		20 * 60 * 1000);
 }
 
 void MainWindow::openOutside(const Entry &entry) {

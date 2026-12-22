@@ -10,6 +10,8 @@ unchanged except:
 - `TimeProvider` and `OemCpConverter` require `Sync`, so a `FileSystem`
   (which keeps `&'static` references to them) can be used behind a mutex
   from any thread. Its own implementations are stateless and already are.
+- `File::extents` tells where a file's clusters are, so that its contents
+  can be read from the device directly.
 - `#![allow(deprecated)]` in lib.rs: its use of chrono's deprecated `Date`
   type warned on every build.
 

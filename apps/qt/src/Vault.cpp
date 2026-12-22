@@ -72,8 +72,8 @@ quint64 Vault::generation(const QString &driveId) {
 	return g_generation.value(driveId);
 }
 
-Vault::Reply Vault::get(const Access &access, const QString &path, qint64 first, qint64 last, qint64 limit) {
-	return send(access, "GET", path, {}, first, last, limit);
+Vault::Reply Vault::get(const Access &access, const QString &path, qint64 first, qint64 last, qint64 limit, std::atomic<qint64> *sofar) {
+	return send(access, "GET", path, {}, first, last, limit, {}, sofar);
 }
 
 std::optional<QList<Vault::Listed>> Vault::list(const Access &access, const QString &folder) {
@@ -140,7 +140,7 @@ bool parseRange(const QByteArray &value, qint64 &start, qint64 &end, qint64 &tot
 } // namespace
 
 Vault::Reply Vault::send(const Access &access, const QByteArray &method, const QString &path, const QByteArray &body,
-						 qint64 first, qint64 last, qint64 limit, const QByteArray &headers) {
+						 qint64 first, qint64 last, qint64 limit, const QByteArray &headers, std::atomic<qint64> *sofar) {
 	Reply reply;
 	// A range asks for exactly its bytes; then no more than that is taken.
 	const bool ranged = first >= 0 && last >= first;
@@ -243,6 +243,7 @@ Vault::Reply Vault::send(const Access &access, const QByteArray &method, const Q
 	while ((length < 0 || received.size() < length) && received.size() <= rawCap) {
 		if (!more()) break;
 		received += socket.read(std::max<qint64>(1, rawCap + 1 - received.size()));
+		if (sofar) sofar->store(received.size());
 	}
 	if (received.size() > rawCap) {
 		if (failed) {
@@ -277,7 +278,15 @@ Vault::Reply Vault::send(const Access &access, const QByteArray &method, const Q
 		// The range was ignored: the bytes asked for, cut from the whole.
 		if (ranged) reply.body = reply.body.mid(first, last - first + 1);
 	}
-	if (failed) reply.error = QStringLiteral("The drive answered %1").arg(reply.status);
+	if (failed) {
+		reply.error = QStringLiteral("The drive answered %1").arg(reply.status);
+		// Why, when a container's or an archive's reader says (rclone's
+		// answers are only the status in words).
+		const QString why = QString::fromUtf8(reply.body).trimmed();
+		if (reply.status == 500 && !why.isEmpty() && why.size() <= 300 && !why.contains('<') && !why.contains('\n') &&
+			why != "Internal Server Error")
+			reply.error = why.at(0).toUpper() + why.mid(1);
+	}
 	return reply;
 }
 
@@ -428,6 +437,7 @@ qint64 Vault::Device::readData(char *data, qint64 maxSize) {
 		if (take <= 0) break;
 		memcpy(data + copied, bytes.constData() + offset, size_t(take));
 		copied += take;
+		if (m_sofar) m_sofar->store(std::max(m_sofar->load(), pos() + copied));
 	}
 	return copied > 0 ? copied : -1;
 }

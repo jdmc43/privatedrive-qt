@@ -48,6 +48,8 @@ type Containers struct {
 	input    io.WriteCloser
 	output   *bufio.Reader
 	stopping bool
+	// How the container opening now is going, from the helper.
+	opening json.RawMessage
 	// The opened ones, as this service reaches them.
 	openMu sync.Mutex
 	open   map[string]*openContainer
@@ -94,16 +96,25 @@ func (c *Containers) ask(request map[string]any, into any) error {
 	if _, err := input.Write(append(line, '\n')); err != nil {
 		return stopped(err)
 	}
-	answer, err := output.ReadBytes('\n')
-	if err != nil {
-		return stopped(err)
-	}
+	defer c.setOpening(nil)
 	var reply struct {
-		Ok    json.RawMessage `json:"ok"`
-		Error *string         `json:"error"`
+		Ok       json.RawMessage `json:"ok"`
+		Error    *string         `json:"error"`
+		Progress json.RawMessage `json:"progress"`
 	}
-	if err := json.Unmarshal(answer, &reply); err != nil {
-		return fmt.Errorf("the container helper answered unreadably: %v", err)
+	for {
+		answer, err := output.ReadBytes('\n')
+		if err != nil {
+			return stopped(err)
+		}
+		reply.Progress = nil
+		if err := json.Unmarshal(answer, &reply); err != nil {
+			return fmt.Errorf("the container helper answered unreadably: %v", err)
+		}
+		if reply.Progress == nil {
+			break
+		}
+		c.setOpening(reply.Progress)
 	}
 	if reply.Error != nil {
 		return fail("%s", *reply.Error)
@@ -151,6 +162,22 @@ func (c *Containers) helper() (io.WriteCloser, *bufio.Reader, error) {
 		}()
 	}
 	return c.input, c.output, nil
+}
+
+func (c *Containers) setOpening(progress json.RawMessage) {
+	c.mu.Lock()
+	c.opening = progress
+	c.mu.Unlock()
+}
+
+// End the opening that's going on, if one is: whoever asked for it is told
+// it was cancelled.
+func (c *Containers) cancel() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cmd != nil && c.opening != nil {
+		_, _ = c.input.Write([]byte(`{"op":"cancel"}` + "\n"))
+	}
 }
 
 func (c *Containers) vault(id string) *Vault {
@@ -374,6 +401,18 @@ func init() {
 	// A zip archive or a mailbox, browsed where it is.
 	register("containers.browse", open("open", true))
 	register("containers.open_disk", open("open_disk", false))
+	// How the one opening now is going: bytes sent by its drive, and how
+	// much of an archive's list of files is read.
+	register("containers.opening", func(s *Service, _ json.RawMessage) (any, error) {
+		c := s.drives.containers
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return map[string]any{"opening": c.opening}, nil
+	})
+	register("containers.cancel", func(s *Service, _ json.RawMessage) (any, error) {
+		s.drives.containers.cancel()
+		return map[string]any{}, nil
+	})
 	register("containers.close", func(s *Service, input json.RawMessage) (any, error) {
 		var in struct {
 			ID string `json:"id"`

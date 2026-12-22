@@ -1,10 +1,14 @@
 //! # A container kept in a drive
 //!
-//! A container file in an opened drive (or in another opened container),
-//! read through that drive's private socket as the app reads its files:
-//! only the pieces wanted, each a block of [`BLOCK`] bytes, still encrypted
-//! with the container's own encryption. Blocks stay in this process's
-//! memory, at most [`KEPT`] of them, and go to no disk.
+//! A container file in an opened drive, read through that drive's private
+//! socket as the app reads its files: only the parts wanted, still encrypted
+//! with the container's own encryption. They stay in this process's memory,
+//! at most [`KEPT`] blocks, and go to no disk.
+//!
+//! Every fetch waits for the drive to answer, so parts next to each other
+//! are fetched as one, several fetches run at once, and what's known to be
+//! needed soon ([`BlockSource::prefetch`]) is asked for ahead. When nothing's
+//! known, reading on from where the last read ended asks for more each time.
 //!
 //! Read only. Storage behind a drive can't change the middle of a file, so
 //! a write would send the whole container again.
@@ -15,6 +19,7 @@
 use std::{
 	collections::HashMap,
 	io,
+	ops::Range,
 	sync::{
 		atomic::{AtomicBool, AtomicU64, Ordering},
 		Arc, Condvar, Mutex, MutexGuard, Weak,
@@ -23,25 +28,96 @@ use std::{
 };
 
 use bytes::{Bytes, BytesMut};
+use sd_diskfs::Filesystem;
 use sd_vault_client::VaultClient;
 use sd_veracrypt::BlockSource;
 use tokio::{runtime::Handle, sync::Semaphore};
 
-const BLOCK: u64 = 1 << 20;
+const BLOCK: u64 = 128 * 1024;
 /// Blocks kept, 24 MiB: several streams' read-ahead, and the filesystem's
 /// own structures.
-const KEPT: usize = 24;
+const KEPT: usize = 192;
 /// Kept once nothing has been read for [`IDLE`]: enough that looking around
 /// again needn't fetch the folders it starts from.
-const KEPT_IDLE: usize = 4;
+const KEPT_IDLE: usize = 32;
 const IDLE: Duration = Duration::from_secs(30);
-/// Blocks fetched past the one read, when a file is being read through.
-const AHEAD: u64 = 6;
-/// Fetches at once.
-const AT_ONCE: usize = 4;
+/// Fetched where a read begins somewhere new: little more than it asks for.
+const LEAST: u64 = 2;
+/// One fetch, at most (2 MiB).
+const FETCH: u64 = 16;
+/// Ahead of a file being read through, at most (6 MiB).
+const AHEAD: u64 = 48;
+/// Asked for and not read yet, at most (12 MiB).
+const COMING: usize = 96;
+/// Fetches at once: a folder's thumbnails, a film read ahead.
+const AT_ONCE: usize = 10;
 const TRIES: u32 = 3;
-/// For one block, over a slow connection.
-const PATIENCE: Duration = Duration::from_secs(45);
+/// For one fetch, over a slow connection.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// How opening is going, for who's waiting; and whether they still are.
+#[derive(Default)]
+pub struct Opening {
+	/// Bytes the drive has sent.
+	pub fetched: AtomicU64,
+	/// Of the archive's list, or nothing known.
+	pub done: AtomicU64,
+	pub total: AtomicU64,
+	pub cancelled: AtomicBool,
+	/// While it's being opened: cancelling ends what's being read.
+	pub opened: AtomicBool,
+	/// The container it's in, and what the drive had sent for that before.
+	pub through: Mutex<Option<(Arc<Opening>, u64)>>,
+}
+
+impl Opening {
+	/// Bytes the drive has sent for this.
+	pub fn sent(&self) -> u64 {
+		let through = self.through.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+		match &*through {
+			Some((outer, before)) => outer.sent().saturating_sub(*before),
+			None => self.fetched.load(Ordering::Relaxed),
+		}
+	}
+
+	fn over(&self) -> bool {
+		self.cancelled.load(Ordering::Relaxed) && !self.opened.load(Ordering::Relaxed)
+	}
+}
+
+/// An archive in a container opened by this same process: read from its
+/// filesystem, with no socket between.
+pub struct Inside {
+	pub fs: Arc<dyn Filesystem>,
+	pub path: String,
+	pub len: u64,
+	pub opening: Arc<Opening>,
+}
+
+impl BlockSource for Inside {
+	fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+		let mut done = 0;
+		while done < buf.len() {
+			if self.opening.over() {
+				return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+			}
+			match self.fs.read(&self.path, offset + done as u64, &mut buf[done..])? {
+				0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+				count => done += count,
+			}
+		}
+		Ok(())
+	}
+	fn write_at(&self, _: u64, _: &[u8]) -> io::Result<()> {
+		Err(io::ErrorKind::ReadOnlyFilesystem.into())
+	}
+	fn len(&self) -> io::Result<u64> {
+		Ok(self.len)
+	}
+	fn prefetch(&self, offset: u64, len: u64) {
+		self.fs.prefetch(&self.path, offset, len)
+	}
+}
 
 pub struct Remote {
 	shared: Arc<Shared>,
@@ -54,6 +130,7 @@ struct Shared {
 	runtime: Handle,
 	fetching: Semaphore,
 	closed: AtomicBool,
+	opening: Arc<Opening>,
 	clock: AtomicU64,
 	state: Mutex<State>,
 	changed: Condvar,
@@ -61,28 +138,38 @@ struct Shared {
 
 struct State {
 	blocks: HashMap<u64, Block>,
+	coming: usize,
+	/// Places being read on from: where the last read was, how far has been
+	/// asked for, and by how much more next time.
+	streams: Vec<Stream>,
 	/// The file's version, as the drive names it (its ETag).
 	version: Option<Vec<u8>>,
 	last_read: Instant,
 }
 
+struct Stream {
+	at: u64,
+	asked: u64,
+	more: u64,
+}
+
 enum Block {
 	Fetching,
-	Ready { bytes: Bytes, used: u64, read: bool },
+	Ready { bytes: Bytes, used: u64 },
 	Failed(String),
 }
 
 impl Remote {
 	/// The file at `path` in the drive served at `client`'s socket. Blocks:
 	/// call it off the async threads.
-	pub fn open(client: VaultClient, path: &str, runtime: Handle) -> io::Result<Self> {
+	pub fn open(client: VaultClient, path: &str, runtime: Handle, opening: Arc<Opening>) -> io::Result<Self> {
 		let entry = runtime
 			.block_on(async { tokio::time::timeout(PATIENCE, client.stat(path)).await })
 			.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the drive didn't answer"))?
 			.map_err(|e| io::Error::other(e.to_string()))?
-			.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the container is no longer in its drive"))?;
+			.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the file is no longer in its drive"))?;
 		if entry.is_dir {
-			return Err(io::Error::new(io::ErrorKind::IsADirectory, "a folder isn't a container"));
+			return Err(io::Error::new(io::ErrorKind::IsADirectory, "a folder can't be opened as one"));
 		}
 		let shared = Arc::new(Shared {
 			client,
@@ -90,8 +177,15 @@ impl Remote {
 			len: entry.size,
 			fetching: Semaphore::new(AT_ONCE),
 			closed: AtomicBool::new(false),
+			opening,
 			clock: AtomicU64::new(0),
-			state: Mutex::new(State { blocks: HashMap::new(), version: None, last_read: Instant::now() }),
+			state: Mutex::new(State {
+				blocks: HashMap::new(),
+				coming: 0,
+				streams: Vec::new(),
+				version: None,
+				last_read: Instant::now(),
+			}),
 			changed: Condvar::new(),
 			runtime: runtime.clone(),
 		});
@@ -115,12 +209,13 @@ async fn rest(shared: Weak<Shared>) {
 		let mut state = shared.state();
 		if state.last_read.elapsed() >= IDLE {
 			state.keep(KEPT_IDLE);
+			state.streams.clear();
 		}
 	}
 }
 
 impl State {
-	/// At most `kept` blocks, the least recently read going first.
+	/// At most `kept` blocks, the least recently used going first.
 	fn keep(&mut self, kept: usize) {
 		let mut ready: Vec<(u64, u64)> = self
 			.blocks
@@ -139,8 +234,27 @@ impl State {
 		}
 	}
 
-	fn was_read(&self, index: u64) -> bool {
-		matches!(self.blocks.get(&index), Some(Block::Ready { read: true, .. }))
+	/// How far to ask for when `wanted` is read: a little where it's new,
+	/// more and more when it goes on from an earlier read.
+	fn follow(&mut self, wanted: &Range<u64>) -> u64 {
+		if let Some(place) = self.streams.iter().position(|s| wanted.start >= s.at && wanted.start <= s.asked) {
+			let mut stream = self.streams.remove(place);
+			stream.at = wanted.start;
+			// Half of what was asked for is behind: more.
+			if wanted.end + stream.more / 2 > stream.asked {
+				stream.more = (stream.more * 2).min(AHEAD);
+				stream.asked = wanted.end.max(stream.asked) + stream.more;
+			}
+			let asked = stream.asked;
+			self.streams.push(stream);
+			return asked;
+		}
+		if self.streams.len() == 12 {
+			self.streams.remove(0);
+		}
+		let asked = wanted.end.max(wanted.start + LEAST);
+		self.streams.push(Stream { at: wanted.start, asked, more: LEAST });
+		asked
 	}
 }
 
@@ -157,47 +271,60 @@ impl Shared {
 		self.len.div_ceil(BLOCK)
 	}
 
-	/// Start fetching a block that isn't here or on its way.
-	fn want(self: &Arc<Self>, state: &mut State, index: u64) {
-		if index >= self.blocks() || state.blocks.contains_key(&index) {
-			return;
-		}
-		state.blocks.insert(index, Block::Fetching);
-		let shared = self.clone();
-		self.runtime.spawn(async move {
-			let fetched = shared.fetch(index).await;
-			let mut state = shared.state();
-			if shared.closed.load(Ordering::Relaxed) {
+	/// Start fetching those blocks that aren't here or on their way.
+	fn want(self: &Arc<Self>, state: &mut State, blocks: Range<u64>, waited: bool) {
+		let end = blocks.end.min(self.blocks());
+		let mut index = blocks.start;
+		while index < end {
+			if state.blocks.contains_key(&index) {
+				index += 1;
+				continue;
+			}
+			if !waited && state.coming >= COMING {
 				return;
 			}
-			let block = match fetched {
-				Ok(bytes) => Block::Ready { bytes, used: shared.tick(), read: false },
-				Err(error) => Block::Failed(error),
-			};
-			state.blocks.insert(index, block);
-			state.keep(KEPT);
-			drop(state);
-			shared.changed.notify_all();
-		});
+			let first = index;
+			while index < end && index - first < FETCH && !state.blocks.contains_key(&index) {
+				state.blocks.insert(index, Block::Fetching);
+				index += 1;
+			}
+			let run = first..index;
+			state.coming += (index - first) as usize;
+			let shared = self.clone();
+			self.runtime.spawn(async move {
+				let fetched = shared.fetch(&run).await;
+				let mut state = shared.state();
+				state.coming -= (run.end - run.start) as usize;
+				if shared.closed.load(Ordering::Relaxed) {
+					return;
+				}
+				for index in run.clone() {
+					let block = match &fetched {
+						Ok(bytes) => {
+							let from = ((index - run.start) * BLOCK) as usize;
+							let to = (from + BLOCK as usize).min(bytes.len());
+							// A copy: a slice would hold the whole fetch.
+							Block::Ready { bytes: Bytes::copy_from_slice(&bytes[from..to]), used: shared.tick() }
+						}
+						Err(error) => Block::Failed(error.clone()),
+					};
+					state.blocks.insert(index, block);
+				}
+				state.keep(KEPT);
+				drop(state);
+				shared.changed.notify_all();
+			});
+		}
 	}
 
 	/// A block's bytes, waiting for them.
-	fn block(self: &Arc<Self>, index: u64) -> io::Result<Bytes> {
-		let mut state = self.state();
-		state.last_read = Instant::now();
-		// Read on from the block before it: more of the same is coming.
-		let ahead = if index > 0 && state.was_read(index - 1) { AHEAD } else { 0 };
+	fn block(self: &Arc<Self>, mut state: MutexGuard<'_, State>, index: u64) -> io::Result<Bytes> {
 		loop {
 			let used = self.tick();
 			match state.blocks.get_mut(&index) {
-				Some(Block::Ready { bytes, used: when, read }) => {
+				Some(Block::Ready { bytes, used: when }) => {
 					*when = used;
-					*read = true;
-					let bytes = bytes.clone();
-					for next in index + 1..=index + ahead {
-						self.want(&mut state, next);
-					}
-					return Ok(bytes);
+					return Ok(bytes.clone());
 				}
 				Some(Block::Failed(_)) => {
 					// Said once; the next read of it tries again.
@@ -205,38 +332,48 @@ impl Shared {
 					return Err(io::Error::other(error));
 				}
 				Some(Block::Fetching) => {}
-				None => {
-					self.want(&mut state, index);
-					for next in index + 1..=index + ahead {
-						self.want(&mut state, next);
-					}
-				}
+				None => self.want(&mut state, index..index + 1, true),
 			}
-			state = self.changed.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+			if self.opening.over() {
+				return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+			}
+			state = self
+				.changed
+				.wait_timeout(state, Duration::from_millis(250))
+				.unwrap_or_else(|poisoned| poisoned.into_inner())
+				.0;
 		}
 	}
 
-	async fn fetch(&self, index: u64) -> Result<Bytes, String> {
+	async fn fetch(&self, run: &Range<u64>) -> Result<Bytes, String> {
 		let _turn = self.fetching.acquire().await.map_err(|e| e.to_string())?;
 		let mut tried = 0;
 		loop {
+			if self.closed.load(Ordering::Relaxed) || self.opening.over() {
+				return Err("closed".into());
+			}
 			tried += 1;
-			let error = match tokio::time::timeout(PATIENCE, self.fetch_once(index)).await {
+			let error = match tokio::time::timeout(PATIENCE, self.fetch_once(run)).await {
 				Ok(Ok(bytes)) => return Ok(bytes),
 				Ok(Err(Fetch::Final(error))) => return Err(error),
 				Ok(Err(Fetch::Passing(error))) => error,
 				Err(_) => "the drive didn't answer in time".to_string(),
 			};
-			if tried == TRIES || self.closed.load(Ordering::Relaxed) {
+			if tried == TRIES {
 				return Err(format!("the container couldn't be read from its drive: {error}"));
 			}
 			tokio::time::sleep(Duration::from_millis(400 * u64::from(tried))).await;
 		}
 	}
 
-	async fn fetch_once(&self, index: u64) -> Result<Bytes, Fetch> {
-		let start = index * BLOCK;
-		let end = (start + BLOCK).min(self.len);
+	async fn fetch_once(&self, run: &Range<u64>) -> Result<Bytes, Fetch> {
+		// A far drive, for the app's tests.
+		#[cfg(debug_assertions)]
+		if let Some(late) = std::env::var("PRIVATEDRIVE_TEST_LATENCY_MS").ok().and_then(|ms| ms.parse().ok()) {
+			tokio::time::sleep(Duration::from_millis(late)).await;
+		}
+		let start = run.start * BLOCK;
+		let end = (run.end * BLOCK).min(self.len);
 		let want = (end - start) as usize;
 		let mut response = match self.client.get(&self.path, Some(start..end)).await {
 			Ok(response) => response,
@@ -268,6 +405,7 @@ impl Shared {
 			if bytes.len() + piece.len() > want {
 				return Err(Fetch::Final("the drive sent more than was asked for".into()));
 			}
+			self.opening.fetched.fetch_add(piece.len() as u64, Ordering::Relaxed);
 			bytes.extend_from_slice(&piece);
 		}
 		if bytes.len() != want {
@@ -291,10 +429,21 @@ impl BlockSource for Remote {
 	fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
 		let end = offset.checked_add(buf.len() as u64).filter(|end| *end <= self.shared.len);
 		let Some(end) = end else { return Err(io::ErrorKind::UnexpectedEof.into()) };
+		if buf.is_empty() {
+			return Ok(());
+		}
+		let wanted = offset / BLOCK..end.div_ceil(BLOCK);
+		{
+			let mut state = self.shared.state();
+			state.last_read = Instant::now();
+			let asked = state.follow(&wanted);
+			self.shared.want(&mut state, wanted.start..wanted.end.max(asked.min(wanted.start + LEAST)), true);
+			self.shared.want(&mut state, wanted.end..asked, false);
+		}
 		let mut at = offset;
 		while at < end {
 			let index = at / BLOCK;
-			let block = self.shared.block(index)?;
+			let block = self.shared.block(self.shared.state(), index)?;
 			let from = (at - index * BLOCK) as usize;
 			let count = (block.len() - from).min((end - at) as usize);
 			let to = (at - offset) as usize;
@@ -302,6 +451,14 @@ impl BlockSource for Remote {
 			at += count as u64;
 		}
 		Ok(())
+	}
+
+	fn prefetch(&self, offset: u64, len: u64) {
+		let end = offset.saturating_add(len).min(self.shared.len);
+		if offset < end {
+			let mut state = self.shared.state();
+			self.shared.want(&mut state, offset / BLOCK..end.div_ceil(BLOCK), false);
+		}
 	}
 
 	fn write_at(&self, _: u64, _: &[u8]) -> io::Result<()> {
@@ -320,6 +477,9 @@ mod tests {
 	use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 	use super::*;
+
+	/// The tests count in megabytes.
+	const BLOCK: u64 = 1 << 20;
 
 	/// A drive with one file, `/box.hc`, that can be made to misbehave.
 	struct Drive {
@@ -442,7 +602,7 @@ mod tests {
 
 	impl Setup {
 		fn open(&self) -> io::Result<Remote> {
-			Remote::open(self.client.clone(), "/box.hc", self.runtime.handle().clone())
+			Remote::open(self.client.clone(), "/box.hc", self.runtime.handle().clone(), Arc::default())
 		}
 	}
 
@@ -481,20 +641,54 @@ mod tests {
 	fn only_the_parts_wanted_are_fetched_and_few_are_kept() {
 		let setup = setup(60 * BLOCK as usize, 0);
 		let remote = setup.open().unwrap();
-		// Far apart: a block each, no more.
+		let fetched = || remote.shared.opening.fetched.load(Ordering::SeqCst);
+		// Far apart: one small fetch each.
 		for index in [0u64, 40, 20, 50] {
 			read(&remote, index * BLOCK + 5, 100).unwrap();
 			read(&remote, index * BLOCK + 9000, 100).unwrap();
 		}
 		assert_eq!(setup.drive.reads.load(Ordering::SeqCst), 4);
-		// Read through: every block once, and no more kept than the limit.
-		let before = setup.drive.reads.load(Ordering::SeqCst);
-		for index in 0..60 {
-			read(&remote, index * BLOCK, BLOCK as usize).unwrap();
-			assert!(remote.shared.state().blocks.len() <= KEPT + AHEAD as usize + 1);
+		assert!(fetched() <= BLOCK, "{}", fetched());
+		// All of a large read is asked for at once.
+		read(&remote, 30 * BLOCK, 4 * BLOCK as usize).unwrap();
+		assert_eq!(setup.drive.reads.load(Ordering::SeqCst), 6);
+		// Read through: all of it once, and no more kept than the limit.
+		let before = fetched();
+		for index in 0..60 * 16 {
+			read(&remote, index * BLOCK / 16, BLOCK as usize / 16).unwrap();
+			assert!(remote.shared.state().blocks.len() <= KEPT + COMING + FETCH as usize);
 		}
-		assert!(setup.drive.reads.load(Ordering::SeqCst) - before <= 60);
+		assert!(fetched() - before <= 62 * BLOCK, "{}", fetched() - before);
 		assert!(setup.drive.most_together.load(Ordering::SeqCst) <= AT_ONCE);
+	}
+
+	#[test]
+	fn what_is_told_to_come_is_there() {
+		let setup = setup(30 * BLOCK as usize, 150);
+		let remote = setup.open().unwrap();
+		let started = Instant::now();
+		for place in 0..8u64 {
+			remote.prefetch(place * 3 * BLOCK, 100_000);
+		}
+		for place in 0..8u64 {
+			read(&remote, place * 3 * BLOCK, 100_000).unwrap();
+		}
+		// Four at once, not one after another (1.2 s).
+		assert!(started.elapsed() < Duration::from_millis(700), "{:?}", started.elapsed());
+	}
+
+	#[test]
+	fn a_cancelled_opening_stops_waiting() {
+		let setup = setup(8 * BLOCK as usize, 5000);
+		let remote = setup.open().unwrap();
+		let opening = remote.shared.opening.clone();
+		std::thread::spawn(move || {
+			std::thread::sleep(Duration::from_millis(200));
+			opening.cancelled.store(true, Ordering::Relaxed);
+		});
+		let started = Instant::now();
+		assert_eq!(read(&remote, 0, 50).unwrap_err().kind(), io::ErrorKind::Interrupted);
+		assert!(started.elapsed() < Duration::from_millis(1500));
 	}
 
 	#[test]
@@ -502,10 +696,10 @@ mod tests {
 		let setup = setup(25 * BLOCK as usize, 200);
 		let remote = setup.open().unwrap();
 		let started = Instant::now();
-		for index in 0..25 {
-			read(&remote, index * BLOCK, BLOCK as usize).unwrap();
+		for index in 0..25 * 32 {
+			read(&remote, index * BLOCK / 32, BLOCK as usize / 32).unwrap();
 		}
-		// One at a time it would take 5 s.
+		// A megabyte at a time it would take 5 s.
 		assert!(started.elapsed() < Duration::from_millis(3000), "{:?}", started.elapsed());
 	}
 
@@ -536,7 +730,7 @@ mod tests {
 		setup.drive.contents.lock().unwrap().push(0);
 		assert!(read(&remote, 3 * BLOCK, 50).unwrap_err().to_string().contains("changed in its drive"));
 		assert_eq!(
-			Remote::open(setup.client.clone(), "/other.hc", setup.runtime.handle().clone()).err().unwrap().kind(),
+			Remote::open(setup.client.clone(), "/other.hc", setup.runtime.handle().clone(), Arc::default()).err().unwrap().kind(),
 			io::ErrorKind::NotFound
 		);
 	}
@@ -569,9 +763,9 @@ mod tests {
 		}
 	}
 
-	struct Inside(sd_veracrypt::Volume<Remote>);
+	struct InsideOf(sd_veracrypt::Volume<Remote>);
 
-	impl sd_diskfs::Device for Inside {
+	impl sd_diskfs::Device for InsideOf {
 		fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
 			self.0.read_at(offset, buf).map_err(|e| io::Error::other(e.to_string()))
 		}
@@ -612,7 +806,7 @@ mod tests {
 			*setup.drive.contents.lock().unwrap() = std::fs::read(&path).unwrap();
 
 			let volume = Volume::open(setup.open().unwrap(), password, &how(true)).unwrap();
-			let inside = sd_diskfs::open(Arc::new(Inside(volume))).unwrap();
+			let inside = sd_diskfs::open(Arc::new(InsideOf(volume))).unwrap();
 			assert_eq!(inside.kind().name(), kind);
 			let local = sd_diskfs::open(Arc::new(sd_diskfs::FileDevice::open(&vector, false).unwrap())).unwrap();
 			let (mut there, mut here) = Default::default();
@@ -627,7 +821,7 @@ mod tests {
 	fn the_drives_password_is_needed() {
 		let setup = setup(BLOCK as usize, 0);
 		let client = VaultClient::with_authorization(setup.dir.join("s"), "Basic wrong");
-		assert!(Remote::open(client, "/box.hc", setup.runtime.handle().clone()).is_err());
+		assert!(Remote::open(client, "/box.hc", setup.runtime.handle().clone(), Arc::default()).is_err());
 	}
 
 	#[test]

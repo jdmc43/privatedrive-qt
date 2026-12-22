@@ -11,7 +11,7 @@ use std::{
 
 use fs_ext4::{block_io::BlockDevice, Error as Ext4Error, Filesystem as Ext4Fs, InodeRef};
 
-use crate::{components, split, Device, Entry, Filesystem, Kind};
+use crate::{components, split, Device, Entry, Extent, Filesystem, Kind};
 
 struct Ext4Device(Arc<dyn Device>);
 
@@ -155,6 +155,31 @@ impl Filesystem for Ext4 {
 				size: if inode.is_dir() { 0 } else { inode.size },
 				modified: time(inode.mtime, inode.mtime_nsec),
 			})
+		})
+	}
+
+	fn extents(&self, path: &str) -> io::Result<Option<Vec<Extent>>> {
+		self.with(|fs| {
+			let number = fs.lookup_path_bytes(absolute(path).as_bytes())?;
+			let (inode, _) = fs.read_inode_verified(number)?;
+			// Only plain files kept in extents, unencrypted and unjournaled.
+			if !inode.is_file() || !inode.has_extents() || inode.has_inline_data() || inode.flags & 0x4804 != 0 {
+				return Ok(None);
+			}
+			// Not closed cleanly: some of it is only in the journal, which was
+			// read into the filesystem's own memory.
+			if fs.sb.feature_incompat & 0x4 != 0 {
+				return Ok(None);
+			}
+			let size = u64::from(fs.sb.block_size());
+			let mut extents = fs_ext4::extent::collect_all(&inode.block, &*fs.dev, fs.sb.block_size())?;
+			extents.sort_by_key(|e| e.logical_block);
+			let extents = extents.into_iter().map(|e| Extent {
+				at: u64::from(e.logical_block) * size,
+				device: (!e.uninitialized).then_some(e.physical_block * size),
+				len: u64::from(e.length) * size,
+			});
+			Ok(Some(extents.collect()))
 		})
 	}
 

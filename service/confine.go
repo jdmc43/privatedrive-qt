@@ -44,6 +44,8 @@ var keptEnvironment = []string{
 	"DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR",
 	// macOS's allocator giving back what's freed (see the app's Info.plist).
 	"MallocLargeCache",
+	// The tests' far drive (only a debug sd-containers heeds it).
+	"PRIVATEDRIVE_TEST_LATENCY_MS",
 }
 
 func chosenEnvironment() []string {

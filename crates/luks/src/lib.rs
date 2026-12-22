@@ -96,6 +96,14 @@ impl<S: BlockSource> Volume<S> {
 		self.data_offset
 	}
 
+	/// These bytes of the decrypted data will be read soon.
+	pub fn prefetch(&self, offset: u64, len: u64) {
+		let len = len.min(self.len.saturating_sub(offset));
+		if len > 0 {
+			self.source.prefetch(self.data_offset + offset, len);
+		}
+	}
+
 	/// The decrypted data's size.
 	pub fn len(&self) -> u64 {
 		self.len

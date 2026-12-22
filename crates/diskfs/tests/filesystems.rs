@@ -114,6 +114,19 @@ fn run(path: &Path, kind: Kind) -> Arc<dyn Filesystem> {
 	// Closed means closed: nothing reads or writes any more.
 	assert!(fs.list("/").is_err() && fs.create("/late.txt").is_err() && fs.mkdir("/late").is_err());
 	fs.close().unwrap();
+	// Read only, files are read straight from where they are: the same.
+	let straight = open(Arc::new(FileDevice::open(path, false).unwrap())).unwrap();
+	check(straight.as_ref(), &model, &format!("{} read only", kind.name()));
+	for (path, want) in model.iter().filter(|(_, want)| want.len() > 100) {
+		for step in 0..200u64 {
+			let at = (step * 7_919_993) % want.len() as u64;
+			let mut piece = vec![0u8; (step as usize * 517) % 60_000 + 1];
+			let count = straight.read(path, at, &mut piece).unwrap();
+			assert!(piece[..count] == want[at as usize..(at as usize + piece.len()).min(want.len())], "{path} at {at}");
+			straight.prefetch(path, at, u64::MAX);
+		}
+	}
+	assert!(straight.create("/x").is_err());
 	fs
 }
 

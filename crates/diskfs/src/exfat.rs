@@ -16,7 +16,7 @@ use std::{
 	time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use crate::{components, Device, Entry, Filesystem, Kind};
+use crate::{components, paged::Paged, Device, Entry, Extent, Filesystem, Kind};
 
 const END_OF_CHAIN: u32 = 0xffff_ffff;
 const DIRECTORY: u16 = 0x10;
@@ -103,6 +103,8 @@ fn timestamp(stamp: u32, hundredths: u8, utc_offset: u8) -> Option<SystemTime> {
 
 impl ExFat {
 	pub(crate) fn open(device: Arc<dyn Device>) -> io::Result<Self> {
+		// The allocation table is read four bytes at a time.
+		let device: Arc<dyn Device> = Arc::new(Paged::new(device));
 		let mut boot = [0u8; 512];
 		device.read_at(0, &mut boot)?;
 		if &boot[3..11] != b"EXFAT   " || boot[510..512] != [0x55, 0xaa] {
@@ -303,6 +305,38 @@ impl Filesystem for ExFat {
 				modified: found.modified,
 			},
 		})
+	}
+
+	fn extents(&self, path: &str) -> io::Result<Option<Vec<Extent>>> {
+		let found = self.find(path)?.ok_or(io::ErrorKind::IsADirectory)?;
+		if found.is_dir {
+			return Err(io::ErrorKind::IsADirectory.into());
+		}
+		let stream = found.stream;
+		// Past the valid length, zeros: read as before.
+		if stream.valid < stream.length {
+			return Ok(None);
+		}
+		let count = stream.length.div_ceil(self.cluster_size);
+		if stream.length > 0 && stream.contiguous && self.valid_cluster(stream.first_cluster) {
+			if u64::from(stream.first_cluster) + count > u64::from(self.cluster_count) + 2 {
+				return Err(invalid("a cluster chain leaves the volume"));
+			}
+			return Ok(Some(vec![Extent { at: 0, device: Some(self.cluster_offset(stream.first_cluster)), len: count * self.cluster_size }]));
+		}
+		let clusters = self.clusters(&stream, Some(count))?;
+		if (clusters.len() as u64) < count {
+			return Err(invalid("a file is shorter than its length"));
+		}
+		let mut out: Vec<Extent> = Vec::new();
+		for (index, cluster) in clusters.into_iter().enumerate() {
+			let device = self.cluster_offset(cluster);
+			match out.last_mut() {
+				Some(last) if last.device == Some(device.wrapping_sub(last.len)) => last.len += self.cluster_size,
+				_ => out.push(Extent { at: index as u64 * self.cluster_size, device: Some(device), len: self.cluster_size }),
+			}
+		}
+		Ok(Some(out))
 	}
 
 	fn read(&self, path: &str, offset: u64, buf: &mut [u8]) -> io::Result<usize> {

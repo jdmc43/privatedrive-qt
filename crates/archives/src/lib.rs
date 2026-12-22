@@ -47,7 +47,8 @@ pub struct Opened {
 }
 
 /// The archive in `source`, by what it is; `name` is its file's.
-pub fn open(source: Box<dyn BlockSource>, name: &str) -> io::Result<Opened> {
+/// `told` hears how much of its list of files has been read: (so far, all).
+pub fn open(source: Box<dyn BlockSource>, name: &str, told: &dyn Fn(u64, u64)) -> io::Result<Opened> {
 	let source: Arc<dyn BlockSource> = Arc::from(source);
 	let mut head = vec![0; 8.min(source.len()?) as usize];
 	source.read_at(0, &mut head)?;
@@ -59,7 +60,7 @@ pub fn open(source: Box<dyn BlockSource>, name: &str) -> io::Result<Opened> {
 	if name.ends_with(".mbox") || name.ends_with(".mbx") || name == "mbox" {
 		return Err(invalid(if head.is_empty() { "this mailbox is empty" } else { "this isn't a mailbox PrivateDrive can read (mbox)" }));
 	}
-	Ok(Opened { fs: Arc::new(zip::Zip::open(source)?), progress: None })
+	Ok(Opened { fs: Arc::new(zip::Zip::open(source, told)?), progress: None })
 }
 
 pub(crate) fn invalid(message: impl Into<String>) -> io::Error {
