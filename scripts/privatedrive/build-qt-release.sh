@@ -75,43 +75,4 @@ cp -R target/toolbox/resources/vim target/toolbox/resources/wasm target/toolbox/
 "$qt/bin/macdeployqt" "$app" -always-overwrite >/dev/null
 
 echo "== Sign"
-# For copies given to others, a Developer ID (PRIVATEDRIVE_RELEASE_IDENTITY):
-# a development certificate names the person it was issued to, and other
-# Macs refuse what it signs.
-identity="${PRIVATEDRIVE_RELEASE_IDENTITY:-${PRIVATEDRIVE_CODESIGN_IDENTITY:-}}"
-if [ -z "$identity" ] && [ -f scripts/privatedrive/.dev-signing ]; then
-	identity="$(tr -d '[:space:]' < scripts/privatedrive/.dev-signing)"
-	echo "Note: signed with the development identity, for this Mac only (it names its certificate's owner)."
-fi
-identity="${identity:--}"
-sign() { codesign --force --timestamp=none --options runtime --sign "$identity" "$@"; }
-# Inside out: libraries and plugins, frameworks, helpers, then the app.
-find "$app/Contents/Frameworks" "$app/Contents/PlugIns" -type f \( -name "*.dylib" -o -perm -u+x \) ! -path "*.framework/*" -print0 2>/dev/null |
-	while IFS= read -r -d '' file; do sign "$file" >/dev/null; done
-for framework in "$app"/Contents/Frameworks/*.framework; do sign "$framework" >/dev/null; done
-for tool in "$app"/Contents/Helpers/toolbox/*; do sign --identifier "com.privatedrive.tool.$(basename "$tool")" "$tool" >/dev/null; done
-sign --identifier com.privatedrive.daemon "$macos/sd-daemon"
-sign --identifier com.privatedrive.rclone "$macos/rclone"
-sign --identifier com.privatedrive.sd-containers "$macos/sd-containers"
-sign --identifier com.privatedrive.sd-private-terminal "$macos/sd-private-terminal"
-sign --identifier com.privatedrive.sd-vault-shell "$macos/sd-vault-shell"
-sign --identifier com.privatedrive.qt "$app"
-codesign --verify --deep --strict "$app"
-# Nothing in it names whoever built it: their home folder, or the owner of a
-# development certificate (from an earlier signature, or this one).
-owners="$(security find-identity -v -p codesigning | sed -nE 's/.*"Apple Development: (.*)"$/\1/p')"
-names="$(printf '%s\n' "$HOME" "$(sed -E 's/ \([A-Z0-9]+\)$//' <<<"$owners")" \
-	"$(sed -E 's/.*\(([A-Z0-9]+)\)$/\1/' <<<"$owners")" | grep -vx -e 'Created via API' -e '')"
-if found="$(LC_ALL=C grep -rlaF "$names" "$app")"; then
-	if [ "$identity" = "-" ] || [ -n "${PRIVATEDRIVE_RELEASE_IDENTITY:-}" ]; then
-		echo "Not released: these name whoever built them:" >&2
-		echo "$found" >&2
-		exit 1
-	fi
-fi
-
-echo "== Disk image"
-dmg="$dist/PrivateDrive-$version.dmg"
-hdiutil create -volname PrivateDrive -srcfolder "$app" -ov -format UDZO "$dmg" >/dev/null
-echo "Built $app"
-echo "      $dmg"
+scripts/privatedrive/sign-mac.sh "$app" "$dist/PrivateDrive-$version.dmg"
