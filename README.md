@@ -36,6 +36,21 @@ tar -xzf privatedrive-*.tar.gz
 privatedrive/privatedrive
 ```
 
+**Debian (x86_64).** Debian 12 or later, Ubuntu 24.04 or later:
+
+```sh
+sudo apt install ./privatedrive_*_amd64.deb
+privatedrive
+```
+
+**Portable, for any recent Linux (x86_64).** One file, nothing to install
+(glibc 2.36 or later: Debian 12, Ubuntu 24.04, Fedora 37 and newer):
+
+```sh
+chmod +x PrivateDrive-*-x86_64.AppImage
+./PrivateDrive-*-x86_64.AppImage
+```
+
 **macOS.** Apple Silicon, macOS 14 or later: open the disk image and drag
 PrivateDrive to Applications.
 
@@ -77,6 +92,9 @@ sudo dnf install gcc-c++ cmake ninja-build patch perl-Digest-SHA \
 scripts/privatedrive/build-linux.sh fedora     # dist/privatedrive and a tarball of it
 dist/privatedrive/privatedrive
 ```
+
+`scripts/privatedrive/build-linux-bundle.sh` makes the Debian package and the
+AppImage, with a Qt of their own (build on Debian 12).
 
 Drives' settings go in your keyring (GNOME Keyring or KWallet). Mounting a
 drive for other apps needs `fuse3`. The private terminal is macOS's for now.

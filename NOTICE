@@ -16,5 +16,10 @@ Included or bundled third-party work:
   Foundation, Creative Commons Attribution 3.0 United States.
 - fatfs (third_party/fatfs), MIT License, patched (see its PRIVATEDRIVE.md).
 - Qt (https://www.qt.io), LGPL 3, linked dynamically.
+- FFmpeg (https://ffmpeg.org), LGPL 2.1 or later, as Qt Multimedia ships it,
+  linked dynamically. The macOS app, the Debian package and the AppImage carry
+  Qt and FFmpeg as separate libraries, which can be replaced.
+- The AppImage runtime (https://github.com/AppImage/type2-runtime), MIT
+  License, starts the AppImage.
 - The private terminal's tools (vim, coreutils, ripgrep and others), under
   their own licenses, listed with the terminal's resources.
