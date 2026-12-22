@@ -15,7 +15,9 @@ learns about your files to itself.
   Opened, a drive is readable in PrivateDrive alone; Mount for Other Apps
   shows it to every program, after a warning.
 - **Encrypted containers.** VeraCrypt volumes and LUKS volumes (files, disks
-  and partitions), decrypted inside PrivateDrive: nothing is mounted.
+  and partitions), decrypted inside PrivateDrive: nothing is mounted. One
+  kept in a drive opens there too, read only: only the parts needed are
+  fetched, never the whole container.
 - **No telemetry, no accounts, no AI.** PrivateDrive talks to the network only
   for the storage you add.
 - **Kept from other apps.** Apps with accessibility access can't read its

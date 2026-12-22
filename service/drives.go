@@ -667,6 +667,7 @@ func (d *Drives) closeDrive(id string) {
 	delete(d.open, id)
 	d.mu.Unlock()
 	if serving != nil {
+		d.containers.closeIn(id)
 		stopServing(serving)
 		logf(info, "closed an encrypted drive")
 	}

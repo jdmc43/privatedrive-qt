@@ -963,13 +963,18 @@ ContainerSheet::ContainerSheet(Daemon *daemon, const QJsonObject &target, const 
 	: Sheet(parent, tr("Open encrypted container"), {}, tr("Open"), true, true), m_daemon(daemon), m_target(target) {
 	setIcon(glyph("lock-key", Color::accent, "fill"));
 	const bool disk = target.contains("device");
+	const bool inDrive = target.value("path").toObject().contains("Cloud");
 	setMessage(name + "\n\n" +
 			   (disk ? tr("A disk encrypted with LUKS or VeraCrypt, decrypted inside PrivateDrive: its files open here and "
 						  "nowhere else, and nothing is mounted. The password isn’t kept. Your system may ask an "
 						  "administrator to approve PrivateDrive reading and writing this disk. Close it in the sidebar "
 						  "before unplugging it.")
-					 : tr("A VeraCrypt container or LUKS volume, decrypted inside PrivateDrive: its files open here and "
-						  "nowhere else, and nothing is mounted. The password isn’t kept.")));
+			   : inDrive
+				   ? tr("A VeraCrypt container or LUKS volume kept in a drive. PrivateDrive reads the parts it needs from "
+						"the drive and decrypts them in its memory: the container isn’t downloaded whole, and nothing "
+						"is written to disk. The password isn’t kept.")
+				   : tr("A VeraCrypt container or LUKS volume, decrypted inside PrivateDrive: its files open here and "
+						"nowhere else, and nothing is mounted. The password isn’t kept.")));
 	field()->setPlaceholderText(tr("Password"));
 	auto *rows = new QVBoxLayout;
 	rows->setSpacing(6);
@@ -987,8 +992,16 @@ ContainerSheet::ContainerSheet(Daemon *daemon, const QJsonObject &target, const 
 	rows->addWidget(pimLink, 0, Qt::AlignLeft);
 	rows->addWidget(m_pim);
 	m_readOnly = new QCheckBox(tr("Open read only"));
+	if (inDrive) {
+		// Storage can't change the middle of a file: every edit would send
+		// the whole container again.
+		m_readOnly->setText(tr("Read only: to change its files, copy the container out of the drive"));
+		m_readOnly->setChecked(true);
+		m_readOnly->setEnabled(false);
+	}
 	rows->addWidget(m_readOnly);
-	m_checking = caption(tr("Checking the password; this takes a few seconds…"));
+	m_checking = caption(inDrive ? tr("Reading it from the drive and checking the password…")
+								 : tr("Checking the password; this takes a few seconds…"));
 	m_checking->hide();
 	rows->addWidget(m_checking);
 	addContent(rows);
@@ -1012,6 +1025,8 @@ ContainerSheet::ContainerSheet(Daemon *daemon, const QJsonObject &target, const 
 						self->field()->clear();
 						self->accept();
 						emit self->opened(result.toObject());
-					});
+					},
+					// From a drive, as long as slow storage may take.
+					5 * 60 * 1000);
 	});
 }

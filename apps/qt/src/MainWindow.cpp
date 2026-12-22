@@ -736,9 +736,18 @@ void MainWindow::loadContainers() {
 		if (containers == m_containers) return;
 		QSet<QString> still;
 		for (const QJsonValue &value : containers) still.insert(value.toObject().value("id").toString());
-		for (const QJsonValue &value : std::as_const(m_containers))
-			if (!still.contains(value.toObject().value("id").toString())) driveGone(value.toObject().value("id").toString());
+		// Closed other than from its menu (its drive closed, its disk was
+		// unplugged): what's shown of it goes.
+		const QString shown = inDrive(here()) ? here().value("Cloud").toObject().value("identifier").toString() : QString();
+		bool leave = false;
+		for (const QJsonValue &value : std::as_const(m_containers)) {
+			const QString id = value.toObject().value("id").toString();
+			if (still.contains(id)) continue;
+			driveGone(id);
+			leave = leave || id == shown;
+		}
 		m_containers = containers;
+		if (leave) go(fallbackPlace());
 		for (const QJsonValue &value : std::as_const(m_containers))
 			m_driveNames.insert(value.toObject().value("id").toString(), value.toObject().value("name").toString());
 		showDrives();
@@ -916,6 +925,9 @@ void MainWindow::closeContainer(const QString &id) {
 		// for a disk, home.
 		if (inDrive(here()) && here().value("Cloud").toObject().value("identifier").toString() == id) {
 			const QString path = container.value("path").toString();
+			// In a drive: the folder there.
+			if (const QString drive = container.value("drive").toString(); !drive.isEmpty())
+				return navigate(vaultPath(drive, path.lastIndexOf('/') > 0 ? path.left(path.lastIndexOf('/')) : QStringLiteral("/")));
 			go(container.value("disk").toBool() || path.isEmpty() ? fallbackPlace() : QFileInfo(path).absolutePath());
 		}
 	});
@@ -1325,8 +1337,8 @@ void MainWindow::openIndex(const QModelIndex &index) {
 	const Entry entry = m_model->entry(m_sorted->mapToSource(index).row());
 	if (entry.directory) return navigate(entry.sdPath);
 	// A VeraCrypt container or LUKS image opens inside PrivateDrive, with
-	// its password.
-	if (isContainerFile(entry) && !entry.localPath.isEmpty()) return openContainer(QJsonObject{{"path", entry.sdPath}}, entry.name);
+	// its password; in a drive, read only.
+	if (isContainerFile(entry)) return openContainer(QJsonObject{{"path", entry.sdPath}}, entry.name);
 	// Pictures, films, music, text and PDFs show here: another app would
 	// keep its own records of them (recent files, thumbnails, saved state).
 	// In a drive everything opens here, as no other app should read it.
@@ -1384,10 +1396,12 @@ void MainWindow::contextMenu(const QPoint &globalPos) {
 		if (selected.size() == 1 && !selected.first().localPath.isEmpty() && !selected.first().directory) {
 			const Entry file = selected.first();
 			menu.addAction(tr("Open With Default App"), this, [this, file] { openOutside(file); });
-			if (file.name.contains('.'))
-				menu.addAction(tr("Open as Encrypted Container…"), this, [this, file] {
-					openContainer(QJsonObject{{"path", file.sdPath}}, file.name);
-				});
+		}
+		if (selected.size() == 1 && !selected.first().directory && selected.first().name.contains('.')) {
+			const Entry file = selected.first();
+			menu.addAction(tr("Open as Encrypted Container…"), this, [this, file] {
+				openContainer(QJsonObject{{"path", file.sdPath}}, file.name);
+			});
 		}
 		menu.addAction(tr("Quick Look"), this, [this] {
 			const QModelIndex current = m_list->selectionModel()->currentIndex();

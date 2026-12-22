@@ -16,6 +16,7 @@ fatfs = "0.3"
 rust-fs-ext4 = "=0.8.0"
 # NTFS, read only; by a ReactOS developer, widely used. Pinned.
 ntfs = "=0.4.0"
+zeroize = { workspace = true }
 
 [dev-dependencies]
 fatfs = "0.3"

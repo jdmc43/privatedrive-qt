@@ -8,6 +8,9 @@
 //!
 //! - `{"op":"open","path":…,"password":…,"pim":…,"read_only":…,"dir":…}`
 //! - `{"op":"open_disk","device":…, (the same) }`
+//! - `{"op":"open_in_drive","drive":…,"drive_socket":…,
+//!   "drive_authorization":…,"path":…, (the same) }`: a container in an
+//!   opened drive, read through its socket; always read only
 //! - `{"op":"list"}`, `{"op":"disks"}`, `{"op":"close","id":…}`
 //!
 //! Each answer is `{"ok": …}` or `{"error": "…"}`. When standard input
@@ -15,6 +18,7 @@
 //! (flushed, its filesystem marked clean) and this program ends.
 
 mod containers;
+mod remote;
 mod webdav;
 
 use std::path::PathBuf;
@@ -39,6 +43,12 @@ struct Request {
 	dir: Option<String>,
 	#[serde(default)]
 	id: Option<uuid::Uuid>,
+	#[serde(default)]
+	drive: Option<String>,
+	#[serde(default)]
+	drive_socket: Option<String>,
+	#[serde(default)]
+	drive_authorization: Option<String>,
 }
 
 #[tokio::main]
@@ -62,10 +72,16 @@ async fn main() {
 
 async fn answer(containers: &mut containers::Containers, request: Request) -> serde_json::Value {
 	let result: Result<serde_json::Value, String> = match request.op.as_str() {
-		"open" | "open_disk" => {
+		"open" | "open_disk" | "open_in_drive" => {
 			let target = match (request.op.as_str(), request.path, request.device) {
 				("open", Some(path), _) => Some(containers::Target::File(PathBuf::from(path))),
 				("open_disk", _, Some(device)) => Some(containers::Target::Disk(device)),
+				("open_in_drive", Some(path), _) => match (request.drive, request.drive_socket, request.drive_authorization) {
+					(Some(drive), Some(socket), Some(authorization)) => {
+						Some(containers::Target::InDrive { drive, socket: socket.into(), authorization, path })
+					}
+					_ => None,
+				},
 				_ => None,
 			};
 			match (target, request.password, request.dir) {

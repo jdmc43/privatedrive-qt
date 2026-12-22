@@ -22,6 +22,8 @@ struct Protection {
 
 	// For a place (an SdPath), from the drives and containers listed.
 	static Protection of(const QJsonObject &sdPath, const QJsonArray &drives, const QJsonArray &containers);
+	// Where an opened container is: its path, and the drive that's in.
+	static QString containerPlace(const QJsonObject &container, const QJsonArray &drives, const QJsonArray &containers);
 };
 
 // "Encrypted" in blue with a closed lock, or "Not encrypted" in red with an

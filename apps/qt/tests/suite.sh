@@ -15,7 +15,7 @@
 # usage: suite.sh [scenario]   (nav, view, look, files, denied, newfile, tabs, columns, search, media, memory, editing,
 #                               intake, drives, plain, privacy, containers, terminal, drive,
 #                               stream,
-#                               cancel, mount)
+#                               cancel, inside, mount)
 here="$(cd "$(dirname "$0")" && pwd)"
 # This computer and a folder on a disk, as the app names them (Platform.h).
 if [ "$(uname)" = Darwin ]; then
@@ -152,7 +152,7 @@ want plain && run plain 300 "?sidebarmenu:QtSuite Plain;?menu:Remove…;?sheet;b
 make_container=""
 if command -v veracrypt >/dev/null; then
 	make_container='veracrypt --text --create "$T/Folder B/suite.hc" --size=2M --volume-type=normal --encryption=AES --hash=SHA-512 --filesystem=FAT --password="correct horse battery staple violet" --pim=0 --keyfiles= --random-source=/dev/urandom --non-interactive >/dev/null'
-elif want containers && command -v cargo >/dev/null &&
+elif { want containers || want inside; } && command -v cargo >/dev/null &&
 	(cd "$here/../../.." && cargo build -q --release -p sd-veracrypt --example create); then
 	vc_create="$(cd "$here/../../.." && pwd)/target/release/examples/create"
 	make_container='echo "correct horse battery staple violet" | "'"$vc_create"'" "$T/Folder B/suite.hc" 2'
@@ -189,6 +189,15 @@ if [ -n "$PD_QT_TEST_DRIVE" ] && [ -f "$PD_QT_TEST_DRIVE_KEY_FILE" ]; then
 		want stream && PRIVATEDRIVE_QT_TEST_LATENCY_MS=$latency run "stream-$latency" 200 "go:drive:$D;sheet:$KEY;expect:has=big.mp4;select:big.mp4;key:Space;expect:preview=shown;wait:6000;expect:media=3;seek:40;wait:5000;expect:media=42;key:Space;expect:media~paused;key:Space;expect:media~playing;key:Left;expect:media~playing;button:Close;select:clip.mp4;key:Space;wait:4000;expect:media=2;button:Close"
 	done
 	want cancel && PRE='head -c 419430400 /dev/zero >"$T/Folder B/big-test.bin"' run cancel 300 "go:drive:$D;sheet:$KEY;?select:QtSuiteCancel;?action:Delete…;?sheet;action:New Folder…;sheet:QtSuiteCancel;go:$T/Folder B;select:big-test.bin;action:Copy;go:drive:$D/QtSuiteCancel;!action:Paste;!wait:200;!button:Jobs;!expect:popup~Uploading;!button:Stop;wait:4000;expect:lacks=big-test.bin;expect:count=0;button:Jobs;expect:popup~Stopped;go:drive:$D;select:QtSuiteCancel;action:Delete…;sheet;expect:lacks=QtSuiteCancel"
+	# A container kept in the drive, opened there: read only, a piece at a
+	# time, and closed with its drive.
+	PW="correct horse battery staple violet"
+	if [ -n "$make_container" ]; then
+		want inside && PRE="$make_container"'; ffmpeg -loglevel error -f lavfi -i testsrc=duration=3:size=320x240:rate=10 -pix_fmt yuv420p "$T/clip.mp4"' \
+			run inside 400 "dblclick:Folder B;dblclick:suite.hc;expect:sheet~decrypted inside PrivateDrive;sheet:$PW;expect:nosheet;expect:location=suite.hc;dropfiles:here:$T/notes.txt|$T/clip.mp4;expect:has=notes.txt;expect:has=clip.mp4;wait:1000;sidebarmenu:suite.hc;menu:Close Container;expect:nosidebar=suite.hc;go:drive:$D;sheet:$KEY;expect:nosheet;?select:QtSuiteBox;?action:Delete…;?sheet;expect:lacks=QtSuiteBox;action:New Folder…;sheet:QtSuiteBox;dblclick:QtSuiteBox;expect:note~This folder is empty;dropfiles:here:$T/Folder B/suite.hc;expect:has=suite.hc;wait:1500;dblclick:suite.hc;expect:sheet~kept in a drive;expect:sheet~Read only;sheet:wrong password here;expect:sheet~Wrong password;sheet:$PW;expect:nosheet;expect:location=suite.hc;expect:status~read only;expect:sidebar=suite.hc;expect:has=notes.txt;expect:protection~LocalTest;select:notes.txt;key:Space;expect:editor~hello;button:Close;select:clip.mp4;key:Space;wait:2000;expect:media=1;button:Close;dropfiles:here:$T/forest.png;expect:status~is read only, as it's in a drive;expect:lacks=forest.png;select:notes.txt;action:Copy;go:$T/Folder A;action:Paste;expect:sheet~stored decrypted;sheet;expect:has=notes.txt;expect:filetext=$T/Folder A/notes.txt~hello;sidebar:suite.hc;expect:has=notes.txt;sidebarmenu:suite.hc;menu:Close Container;expect:nosidebar=suite.hc;expect:location=QtSuiteBox;rightclick:suite.hc;menu:Open as Encrypted Container…;sheet:$PW;expect:nosheet;expect:has=clip.mp4;sidebarmenu:LocalTest;menu:Close;expect:nosidebar=suite.hc;expect:location=files;go:drive:$D;sheet:$KEY;expect:nosheet;select:QtSuiteBox;action:Delete…;sheet;expect:lacks=QtSuiteBox"
+	else
+		want inside && echo "skip  inside (neither veracrypt nor cargo to make a container)"
+	fi
 	# Mounted for other apps (a real mount, in ~/PrivateDrive: so only where
 	# PD_QT_TEST_MOUNT=1 says the home folder is a test one, as in
 	# linux-container.sh): its files read and written by the system, then

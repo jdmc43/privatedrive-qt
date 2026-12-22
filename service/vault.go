@@ -21,6 +21,8 @@ type Vault struct {
 	socket        string
 	authorization string
 	client        *http.Client
+	// Why nothing in it can be changed, when nothing can.
+	readOnly string
 }
 
 type VaultEntry struct {
@@ -72,7 +74,7 @@ func (v *Vault) request(ctx context.Context, method, p string, body io.Reader, l
 	return v.client.Do(request)
 }
 
-func vaultError(method, p string, response *http.Response) error {
+func (v *Vault) vaultError(method, p string, response *http.Response) error {
 	text, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
 	reason := strings.TrimSpace(string(text))
 	if len(reason) > 300 {
@@ -82,6 +84,9 @@ func vaultError(method, p string, response *http.Response) error {
 	case http.StatusNotFound:
 		return fail("Not found: %s", p)
 	case http.StatusForbidden, http.StatusUnauthorized:
+		if v.readOnly != "" {
+			return fail("%s", v.readOnly)
+		}
 		return fail("The drive refused %s of %s", strings.ToLower(method), p)
 	case http.StatusInsufficientStorage:
 		return fail("The drive is full")
@@ -124,7 +129,7 @@ func (v *Vault) propfind(ctx context.Context, p string, depth string) ([]VaultEn
 		return nil, nil
 	}
 	if response.StatusCode != http.StatusMultiStatus {
-		return nil, vaultError("PROPFIND", p, response)
+		return nil, v.vaultError("PROPFIND", p, response)
 	}
 	var status propfind
 	if err := xml.NewDecoder(io.LimitReader(response.Body, maxListing)).Decode(&status); err != nil {
@@ -203,7 +208,7 @@ func (v *Vault) simple(ctx context.Context, method, p string, headers map[string
 			return nil
 		}
 	}
-	return vaultError(method, p, response)
+	return v.vaultError(method, p, response)
 }
 
 func (v *Vault) mkdir(ctx context.Context, p string) error {
@@ -239,7 +244,7 @@ func (v *Vault) get(ctx context.Context, p string) (io.ReadCloser, int64, error)
 	}
 	if response.StatusCode != http.StatusOK {
 		defer response.Body.Close()
-		return nil, 0, vaultError("GET", p, response)
+		return nil, 0, v.vaultError("GET", p, response)
 	}
 	return response.Body, response.ContentLength, nil
 }
@@ -259,5 +264,5 @@ func (v *Vault) put(ctx context.Context, p string, body io.Reader, length int64)
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
 		return nil
 	}
-	return vaultError("PUT", p, response)
+	return v.vaultError("PUT", p, response)
 }

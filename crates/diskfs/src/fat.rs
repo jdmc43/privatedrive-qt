@@ -8,7 +8,7 @@ use std::{
 	time::SystemTime,
 };
 
-use crate::{components, split, Device, DeviceIo, Entry, Filesystem, Kind};
+use crate::{components, paged::Paged, split, Device, DeviceIo, Entry, Filesystem, Kind};
 
 type FatFs = fatfs::FileSystem<DeviceIo>;
 
@@ -23,7 +23,7 @@ pub(crate) struct Fat {
 impl Fat {
 	pub(crate) fn open(device: Arc<dyn Device>) -> io::Result<Self> {
 		let writable = device.is_writable();
-		let io = DeviceIo { device: device.clone(), position: 0 };
+		let io = DeviceIo { device: Arc::new(Paged::new(device.clone())), position: 0 };
 		let fs = fatfs::FileSystem::new(io, fatfs::FsOptions::new())?;
 		Ok(Self { fs: Mutex::new(Some(fs)), device, writable })
 	}

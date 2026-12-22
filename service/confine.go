@@ -42,6 +42,8 @@ var keptEnvironment = []string{
 	"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "SSH_AUTH_SOCK",
 	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
 	"DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR",
+	// macOS's allocator giving back what's freed (see the app's Info.plist).
+	"MallocLargeCache",
 }
 
 func chosenEnvironment() []string {

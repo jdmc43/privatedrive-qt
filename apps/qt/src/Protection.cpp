@@ -27,6 +27,17 @@ QString vaultPlace(const QJsonObject &drive) {
 
 } // namespace
 
+QString Protection::containerPlace(const QJsonObject &container, const QJsonArray &drives, const QJsonArray &containers) {
+	const QString path = container.value("path").toString();
+	const QString id = container.value("drive").toString();
+	if (id.isEmpty()) return path;
+	for (const QJsonArray &places : {drives, containers})
+		for (const QJsonValue &place : places)
+			if (place.toObject().value("id").toString() == id)
+				return QObject::tr("“%1”: %2").arg(place.toObject().value("name").toString(), path);
+	return path;
+}
+
 Protection Protection::of(const QJsonObject &sdPath, const QJsonArray &drives, const QJsonArray &containers) {
 	Protection protection;
 	if (!sdPath.contains("Cloud")) {
@@ -73,7 +84,7 @@ Protection Protection::of(const QJsonObject &sdPath, const QJsonArray &drives, c
 		const bool disk = container.value("disk").toBool();
 		protection.where = (disk ? QObject::tr("%1 disk “%2”") : QObject::tr("%1 container “%2”"))
 							   .arg(container.value("format").toString(), container.value("name").toString());
-		protection.storedAt = container.value("path").toString();
+		protection.storedAt = containerPlace(container, drives, containers);
 		protection.contents = container.value("encryption").toString();
 		protection.names = QObject::tr("Inside the %1").arg(disk ? QObject::tr("disk") : QObject::tr("container"));
 		protection.note = QObject::tr("Stored encrypted in the %1. Shown here decrypted, inside PrivateDrive's "

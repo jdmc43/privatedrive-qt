@@ -11,6 +11,11 @@ package main
 // and output, which only this service holds: passwords are never in an
 // argument or a file. When this service ends, its end of the pipe closes and
 // the helper closes every container (flushed, marked clean) and stops.
+//
+// A container can also be a file in an opened drive, or in another opened
+// container: the helper then reads it, a piece at a time and only ever
+// reads, through that drive's own socket, with the password that socket
+// asks for. It's closed before its drive is.
 
 import (
 	"bufio"
@@ -24,7 +29,9 @@ import (
 )
 
 type openContainer struct {
-	name          string
+	name string
+	// The drive (or container) it's a file in, if it is.
+	drive         string
 	socket        string
 	authorization string
 	vault         *Vault
@@ -33,10 +40,14 @@ type openContainer struct {
 type Containers struct {
 	s *Service
 	// One request at a time.
-	mu     sync.Mutex
-	cmd    *exec.Cmd
-	input  io.WriteCloser
-	output *bufio.Reader
+	turn sync.Mutex
+	// The helper; not held while it works, so that stopping needn't wait
+	// for a container that's opening.
+	mu       sync.Mutex
+	cmd      *exec.Cmd
+	input    io.WriteCloser
+	output   *bufio.Reader
+	stopping bool
 	// The opened ones, as this service reaches them.
 	openMu sync.Mutex
 	open   map[string]*openContainer
@@ -64,49 +75,28 @@ func helperPath() (string, error) {
 // Send one request to the helper (starting it if needed) and read its
 // answer into `into`.
 func (c *Containers) ask(request map[string]any, into any) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.cmd == nil {
-		helper, err := helperPath()
-		if err != nil {
-			return err
-		}
-		cmd := exec.Command(helper)
-		cmd.Env = chosenEnvironment()
-		stdin, err := cmd.StdinPipe()
-		if err != nil {
-			return err
-		}
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			return err
-		}
-		cmd.Stderr = &tailLog{}
-		if err := cmd.Start(); err != nil {
-			return err
-		}
-		c.cmd, c.input, c.output = cmd, stdin, bufio.NewReaderSize(stdout, 1<<20)
-		go func() {
-			_ = cmd.Wait()
-			c.mu.Lock()
-			if c.cmd == cmd {
-				c.cmd = nil
-			}
-			c.mu.Unlock()
-		}()
+	c.turn.Lock()
+	defer c.turn.Unlock()
+	input, output, err := c.helper()
+	if err != nil {
+		return err
 	}
 	line, err := json.Marshal(request)
 	if err != nil {
 		return err
 	}
-	if _, err := c.input.Write(append(line, '\n')); err != nil {
+	stopped := func(err error) error {
+		c.mu.Lock()
 		c.cmd = nil
+		c.mu.Unlock()
 		return fmt.Errorf("the container helper stopped: %v", err)
 	}
-	answer, err := c.output.ReadBytes('\n')
+	if _, err := input.Write(append(line, '\n')); err != nil {
+		return stopped(err)
+	}
+	answer, err := output.ReadBytes('\n')
 	if err != nil {
-		c.cmd = nil
-		return fmt.Errorf("the container helper stopped: %v", err)
+		return stopped(err)
 	}
 	var reply struct {
 		Ok    json.RawMessage `json:"ok"`
@@ -122,6 +112,45 @@ func (c *Containers) ask(request map[string]any, into any) error {
 		return json.Unmarshal(reply.Ok, into)
 	}
 	return nil
+}
+
+// The helper's pipes, starting it if it isn't running.
+func (c *Containers) helper() (io.WriteCloser, *bufio.Reader, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopping {
+		return nil, nil, fail("PrivateDrive is closing")
+	}
+	if c.cmd == nil {
+		helper, err := helperPath()
+		if err != nil {
+			return nil, nil, err
+		}
+		cmd := exec.Command(helper)
+		cmd.Env = chosenEnvironment()
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			return nil, nil, err
+		}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			return nil, nil, err
+		}
+		cmd.Stderr = &tailLog{}
+		if err := cmd.Start(); err != nil {
+			return nil, nil, err
+		}
+		c.cmd, c.input, c.output = cmd, stdin, bufio.NewReaderSize(stdout, 1<<20)
+		go func() {
+			_ = cmd.Wait()
+			c.mu.Lock()
+			if c.cmd == cmd {
+				c.cmd = nil
+			}
+			c.mu.Unlock()
+		}()
+	}
+	return c.input, c.output, nil
 }
 
 func (c *Containers) vault(id string) *Vault {
@@ -157,6 +186,7 @@ func (c *Containers) closeAll() {
 	c.mu.Lock()
 	cmd, input := c.cmd, c.input
 	c.cmd = nil
+	c.stopping = true
 	c.mu.Unlock()
 	if cmd == nil {
 		return
@@ -172,6 +202,36 @@ func (c *Containers) closeAll() {
 	case <-timeAfter(30):
 		_ = cmd.Process.Kill()
 	}
+}
+
+// Close the containers that are files in drive `id` (or in a container of
+// it), innermost first: it's closing, or gone.
+func (c *Containers) closeIn(id string) {
+	c.openMu.Lock()
+	var inside []string
+	for container, opened := range c.open {
+		if opened.drive == id {
+			inside = append(inside, container)
+		}
+	}
+	c.openMu.Unlock()
+	for _, container := range inside {
+		if err := c.close(container); err != nil {
+			logf(warn, "a container in a closing drive: %v", err)
+		}
+	}
+}
+
+func (c *Containers) close(id string) error {
+	c.closeIn(id)
+	c.openMu.Lock()
+	opened := c.open[id]
+	delete(c.open, id)
+	c.openMu.Unlock()
+	if opened != nil {
+		opened.vault.close()
+	}
+	return c.ask(map[string]any{"op": "close", "id": id}, nil)
 }
 
 // What the app sees of a container: no socket, no password.
@@ -190,10 +250,17 @@ func (c *Containers) opened(summary map[string]any) map[string]any {
 	socket, _ := summary["socket"].(string)
 	authorization, _ := summary["authorization"].(string)
 	name, _ := summary["name"].(string)
+	drive, _ := summary["drive"].(string)
 	if id != "" && socket != "" {
 		c.openMu.Lock()
 		if c.open[id] == nil {
-			c.open[id] = &openContainer{name: name, socket: socket, authorization: authorization, vault: newVault(socket, authorization)}
+			vault := newVault(socket, authorization)
+			if writable, _ := summary["writable"].(bool); drive != "" {
+				vault.readOnly = fmt.Sprintf("“%s” is read only, as it's in a drive. To change its files, copy the container out of the drive and open that copy", name)
+			} else if !writable {
+				vault.readOnly = fmt.Sprintf("“%s” is open read only", name)
+			}
+			c.open[id] = &openContainer{name: name, drive: drive, socket: socket, authorization: authorization, vault: vault}
 		}
 		c.openMu.Unlock()
 	}
@@ -255,10 +322,24 @@ func init() {
 			}
 			request := map[string]any{"op": op, "password": in.Password, "pim": in.Pim, "read_only": in.ReadOnly}
 			if op == "open" {
-				if in.Path == nil || in.Path.Physical == nil {
-					return nil, fail("Invalid input: a container on this computer")
+				switch {
+				case in.Path != nil && in.Path.Physical != nil:
+					request["path"] = in.Path.Physical.Path
+				case in.Path != nil && in.Path.Cloud != nil:
+					drive := in.Path.Cloud.Identifier
+					socket, authorization, ok := s.drives.access(drive)
+					if !ok {
+						return nil, fail("The drive this container is in isn't open")
+					}
+					request["op"] = "open_in_drive"
+					request["path"] = in.Path.Cloud.Path
+					request["drive"] = drive
+					request["drive_socket"] = socket
+					request["drive_authorization"] = authorization
+					request["read_only"] = true
+				default:
+					return nil, fail("Invalid input: a container to open")
 				}
-				request["path"] = in.Path.Physical.Path
 			} else {
 				request["device"] = in.Device
 			}
@@ -272,7 +353,16 @@ func init() {
 				_ = os.RemoveAll(dir)
 				return nil, err
 			}
-			return s.drives.containers.opened(summary), nil
+			opened := s.drives.containers.opened(summary)
+			// Its drive closed while it was opening: it closes too.
+			if drive, _ := summary["drive"].(string); drive != "" {
+				if _, _, ok := s.drives.access(drive); !ok {
+					id, _ := summary["id"].(string)
+					_ = s.drives.containers.close(id)
+					return nil, fail("The drive this container is in closed")
+				}
+			}
+			return opened, nil
 		}
 	}
 	register("containers.open", open("open"))
@@ -284,13 +374,6 @@ func init() {
 		if err := decode(input, &in); err != nil {
 			return nil, err
 		}
-		c := s.drives.containers
-		c.openMu.Lock()
-		if opened := c.open[in.ID]; opened != nil {
-			opened.vault.close()
-			delete(c.open, in.ID)
-		}
-		c.openMu.Unlock()
-		return map[string]any{}, c.ask(map[string]any{"op": "close", "id": in.ID}, nil)
+		return map[string]any{}, s.drives.containers.close(in.ID)
 	})
 }

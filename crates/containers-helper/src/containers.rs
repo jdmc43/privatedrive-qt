@@ -21,7 +21,7 @@ use sd_veracrypt::{BlockSource, OpenOptions, Volume};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::webdav;
+use crate::{remote::Remote, webdav};
 
 /// An opened container, as the app sees it.
 #[derive(Debug, Clone, Serialize)]
@@ -45,6 +45,10 @@ pub struct Summary {
 	pub hidden: bool,
 	/// A partition or disk rather than a file.
 	pub disk: bool,
+	/// The opened drive (or container) it's in; `path` is then its path
+	/// there.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub drive: Option<String>,
 	/// Its socket, and what a client presents there: for PrivateDrive's
 	/// service, which hands them only to PrivateDrive's own processes.
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -164,10 +168,20 @@ fn id_for(path: &Path) -> Uuid {
 	Uuid::new_v5(&NAMESPACE, path.to_string_lossy().as_bytes())
 }
 
-/// What's opened: a container file, or a partition or disk.
+/// What's opened: a container file, a partition or disk, or a container
+/// file in a drive.
 pub enum Target {
 	File(PathBuf),
 	Disk(String),
+	/// A file in an opened drive, read through the drive's socket.
+	InDrive { drive: String, socket: PathBuf, authorization: String, path: String },
+}
+
+/// Where a volume's encrypted bytes come from, before it's opened.
+enum Origin {
+	File(PathBuf),
+	Disk(DiskCandidate),
+	Drive(sd_vault_client::VaultClient, String),
 }
 
 /// The volume in `source`: LUKS has a header anyone can recognise;
@@ -209,14 +223,14 @@ impl Containers {
 	/// Open `target` with its password and serve its files on a socket in
 	/// `dir` (a private folder the service made for it).
 	pub async fn open(&mut self, target: Target, password: String, pim: u32, read_only: bool, dir: PathBuf) -> Result<Summary> {
-		let (path, name, device, candidate) = match &target {
+		let (path, name, device, drive, from) = match &target {
 			Target::File(path) => {
 				let path = std::fs::canonicalize(path)?;
 				if !path.is_file() {
 					return Err(Error::Invalid(format!("{} is not a file", path.display())));
 				}
 				let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-				(path.to_string_lossy().into_owned(), name, None, None)
+				(path.to_string_lossy().into_owned(), name, None, None, Origin::File(path))
 			}
 			Target::Disk(device) => {
 				let wanted = device.clone();
@@ -226,27 +240,34 @@ impl Containers {
 					.into_iter()
 					.find(|disk| disk.device == wanted)
 					.ok_or_else(|| Error::Invalid(format!("{device} isn't a disk PrivateDrive can open")))?;
-				(candidate.path(), candidate.name.clone(), Some(candidate.device.clone()), Some(candidate))
+				(candidate.path(), candidate.name.clone(), Some(candidate.device.clone()), None, Origin::Disk(candidate))
+			}
+			Target::InDrive { drive, socket, authorization, path } => {
+				let client = sd_vault_client::VaultClient::with_authorization(socket.clone(), authorization);
+				let path = sd_vault_client::normalize(path);
+				let name = path.rsplit('/').next().unwrap_or_default().to_string();
+				(path.clone(), name, None, Some(drive.clone()), Origin::Drive(client, path))
 			}
 		};
-		let id = id_for(Path::new(&path));
+		let id = match &drive {
+			Some(drive) => id_for(Path::new(&format!("drive:{drive}:{path}"))),
+			None => id_for(Path::new(&path)),
+		};
 		if let Some(opened) = self.open.get(&id) {
 			let _ = std::fs::remove_dir(&dir);
 			return Ok(opened.summary.clone());
 		}
-		let file = match &target {
-			Target::File(_) => Some(PathBuf::from(&path)),
-			Target::Disk(_) => None,
-		};
 		// Key derivation and the filesystem's first reads are blocking work.
+		let runtime = tokio::runtime::Handle::current();
 		let (fs, volume_info) = tokio::task::spawn_blocking(move || -> Result<_> {
-			let (source, writable): (Box<dyn BlockSource>, bool) = match (file, candidate) {
-				(Some(path), _) => {
+			let (source, writable): (Box<dyn BlockSource>, bool) = match from {
+				Origin::File(path) => {
 					let writable = !read_only && std::fs::OpenOptions::new().write(true).open(&path).is_ok();
 					let file = std::fs::File::options().read(true).write(writable).open(&path)?;
 					(Box::new(file), writable)
 				}
-				(None, Some(candidate)) => match sd_disks::open(&candidate, !read_only) {
+				Origin::Drive(client, path) => (Box::new(Remote::open(client, &path, runtime)?), false),
+				Origin::Disk(candidate) => match sd_disks::open(&candidate, !read_only) {
 					Ok(source) => (source, !read_only),
 					// A write-protected card or disk: read it.
 					Err(error) if !read_only && error.kind() == io::ErrorKind::ReadOnlyFilesystem => {
@@ -254,7 +275,6 @@ impl Containers {
 					}
 					Err(error) => return Err(error.into()),
 				},
-				(None, None) => return Err(Error::Invalid("nothing to open".into())),
 			};
 			let opened = open_volume(source, password.as_bytes(), pim, !writable);
 			drop(password);
@@ -284,6 +304,7 @@ impl Containers {
 			hash,
 			hidden,
 			disk: device.is_some(),
+			drive,
 			socket: Some(socket.to_string_lossy().into_owned()),
 			authorization: Some(authorization),
 		};

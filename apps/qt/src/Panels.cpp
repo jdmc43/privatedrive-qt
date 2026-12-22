@@ -190,7 +190,7 @@ void Sidebar::setDrives(const QJsonArray &drives, const QJsonArray &containers, 
 								 container.value("encryption").toString(), container.value("filesystem").toString(),
 								 container.value("writable").toBool() ? QString() : tr(", read only"),
 								 container.value("hidden").toBool() ? tr(", hidden volume") : QString(),
-								 container.value("path").toString(),
+								 Protection::containerPlace(container, drives, containers),
 								 disk ? tr(". Close it before unplugging the disk.") : QString()),
 						false);
 		item->setContextMenuPolicy(Qt::CustomContextMenu);

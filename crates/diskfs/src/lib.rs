@@ -16,6 +16,7 @@ mod exfat;
 mod ext4;
 mod fat;
 mod ntfs;
+mod paged;
 
 use std::{
 	io::{self, Read, Seek, SeekFrom, Write},
