@@ -1077,7 +1077,17 @@ void MainWindow::browseArchive(const Entry &entry) {
 	Rpc::action(
 		&m_daemon, "containers.browse", {}, QJsonObject{{"path", entry.sdPath}},
 		[this, name = entry.name](const QJsonValue &result, const QString &error) {
-			if (!error.isEmpty()) return notify(tr("Couldn’t open “%1”: %2").arg(name, Rpc::readable(error)));
+			if (!error.isEmpty()) {
+				// Said where it's seen: nothing else shows it didn't open.
+				notify(tr("Couldn’t open “%1”").arg(name));
+				auto *sheet = new Sheet(this, tr("Couldn’t open “%1”").arg(name), {}, tr("OK"));
+				sheet->setAttribute(Qt::WA_DeleteOnClose);
+				QString why = Rpc::readable(error);
+				if (!why.isEmpty()) why[0] = why[0].toUpper();
+				sheet->setMessage(why);
+				connect(sheet, &Sheet::submitted, sheet, &QDialog::accept);
+				return sheet->open();
+			}
 			const QJsonObject archive = result.toObject();
 			loadContainers();
 			m_driveNames.insert(archive.value("id").toString(), archive.value("name").toString());
@@ -1400,7 +1410,13 @@ void MainWindow::openIndex(const QModelIndex &index) {
 void MainWindow::preview(int sortedRow) {
 	const QModelIndex at = m_sorted->index(sortedRow, 0);
 	if (!at.isValid()) return;
-	m_preview->showEntry(m_model->entry(m_sorted->mapToSource(at).row()));
+	const Entry entry = m_model->entry(m_sorted->mapToSource(at).row());
+	// Looking at a zip archive or a mailbox is looking inside it (but not on
+	// the way past it, from one file to the next).
+	if (m_body->currentWidget() != m_preview && !inMailbox(entry.sdPath) &&
+		(isMailFile(entry) || (!entry.directory && entry.name.endsWith(".zip", Qt::CaseInsensitive))))
+		return browseArchive(entry);
+	m_preview->showEntry(entry);
 	m_body->setCurrentWidget(m_preview);
 }
 
