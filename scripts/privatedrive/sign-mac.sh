@@ -58,9 +58,13 @@ fi
 # again, a file can keep bytes of it).
 if [ -n "${PRIVATEDRIVE_RELEASE_IDENTITY:-}" ]; then
 	owners="$(security find-identity -v -p codesigning | sed -nE 's/.*"Apple Development: (.*)"$/\1/p')"
-	names="$(printf '%s\n' "$HOME" "$(sed -E 's/ \([A-Z0-9]+\)$//' <<<"$owners")" \
-		"$(sed -E 's/.*\(([A-Z0-9]+)\)$/\1/' <<<"$owners")" | grep -vx -e 'Created via API' -e '')"
-	if found="$(LC_ALL=C grep -rlaF "$names" "$app")"; then
+	# A GitHub runner's home folder names nobody, and tools others built
+	# there hold it.
+	home="$HOME"
+	[ "$home" = /Users/runner ] && home=""
+	names="$(printf '%s\n' "$home" "$(sed -E 's/ \([A-Z0-9]+\)$//' <<<"$owners")" \
+		"$(sed -E 's/.*\(([A-Z0-9]+)\)$/\1/' <<<"$owners")" | grep -vx -e 'Created via API' -e '' || true)"
+	if [ -n "$names" ] && found="$(LC_ALL=C grep -rlaF "$names" "$app")"; then
 		echo "Not released: these name whoever built them:" >&2
 		echo "$found" >&2
 		exit 1
