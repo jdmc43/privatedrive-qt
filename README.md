@@ -31,7 +31,7 @@ beta: keep another copy of anything you put in it.
 **Fedora (x86_64).** Take the package for your version, then:
 
 ```sh
-sudo dnf install qt6-qtbase qt6-qtsvg qt6-qtmultimedia qt6-qtpdf
+sudo dnf install qt6-qtbase qt6-qtsvg qt6-qtimageformats qt6-qtmultimedia qt6-qtpdf
 tar -xzf privatedrive-*.tar.gz
 privatedrive/privatedrive
 ```
@@ -73,7 +73,7 @@ Needs Rust (`rust-toolchain.toml`), Go 1.26 and Fedora's Qt:
 
 ```sh
 sudo dnf install gcc-c++ cmake ninja-build patch perl-Digest-SHA \
-  qt6-qtbase-devel qt6-qtsvg-devel qt6-qtmultimedia-devel qt6-qtpdf-devel
+  qt6-qtbase-devel qt6-qtsvg-devel qt6-qtimageformats qt6-qtmultimedia-devel qt6-qtpdf-devel
 scripts/privatedrive/build-linux.sh fedora     # dist/privatedrive and a tarball of it
 dist/privatedrive/privatedrive
 ```

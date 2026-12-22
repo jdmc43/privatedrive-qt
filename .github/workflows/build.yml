@@ -30,7 +30,7 @@ jobs:
         run: |
           dnf -y install git gcc gcc-c++ make cmake ninja-build pkgconf-pkg-config patch \
             perl perl-Digest-SHA curl tar xz which findutils file util-linux \
-            qt6-qtbase-devel qt6-qtsvg-devel qt6-qtmultimedia-devel qt6-qtpdf-devel \
+            qt6-qtbase-devel qt6-qtsvg-devel qt6-qtimageformats qt6-qtmultimedia-devel qt6-qtpdf-devel \
             python3 ffmpeg-free dbus-daemon gnome-keyring libsecret fuse3
           rpm -q --qf '%{NAME} %{VERSION}\n' qt6-qtbase-devel
 
@@ -73,3 +73,118 @@ jobs:
           name: ${{ env.ARCHIVE }}
           path: dist/${{ env.ARCHIVE }}
           if-no-files-found: error
+
+  # With its own Qt: a Debian package and a portable AppImage, built on the
+  # oldest system they're for.
+  bundle:
+    name: Debian package and AppImage (x86_64)
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:12
+      options: --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined
+    env:
+      RUSTUP_HOME: /opt/rust/rustup
+      CARGO_HOME: /opt/rust/cargo
+      QT: /opt/qt/6.11.3/gcc_64
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Tools and Qt
+        run: |
+          apt-get -qq update
+          apt-get -qq install -y git g++ make cmake ninja-build pkg-config patch perl curl ca-certificates \
+            xz-utils file patchelf dpkg-dev squashfs-tools python3-venv libgl-dev libegl-dev \
+            libxkbcommon-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-util1 libxcb-xinerama0 libxcb-xkb1 \
+            libfontconfig1 libfreetype6 libdbus-1-3 libglib2.0-0 libpulse0 libasound2 libwayland-client0 \
+            libwayland-cursor0 libwayland-egl1 libva2 libva-drm2 libva-x11-2 libvdpau1 libnss3 libdrm2 \
+            ffmpeg dbus gnome-keyring libsecret-tools fuse3 fonts-dejavu-core >/dev/null
+          python3 -m venv /opt/aqt
+          /opt/aqt/bin/pip -q install aqtinstall==3.3.0
+          /opt/aqt/bin/aqt install-qt linux desktop 6.11.3 linux_gcc_64 \
+            -m qtmultimedia qtpdf qtimageformats --outputdir /opt/qt
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.26.5"
+          cache: false
+
+      - name: Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Packages
+        run: |
+          scripts/privatedrive/build-linux-bundle.sh
+          dpkg-deb --info dist/*.deb
+          ls -la dist
+
+      - name: Test build
+        run: |
+          (cd service && go build -trimpath -buildvcs=false -o ../target/debug/sd-daemon .)
+          cargo build --locked --bin sd-containers
+          cargo build --locked --release -p sd-veracrypt --example create
+          cmake -S apps/qt -B target/qt -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_PREFIX_PATH="$QT"
+          cmake --build target/qt
+
+      - name: Qt suite
+        run: |
+          useradd -m tester
+          chown -R tester:tester "$GITHUB_WORKSPACE"
+          chmod -R a+rX /opt/rust "$(go env GOROOT)"
+          runuser -u tester -- env PATH="$PATH" RUSTUP_HOME="$RUSTUP_HOME" CARGO_HOME="$CARGO_HOME" \
+            HOME=/home/tester apps/qt/tests/linux-container.sh
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bundles
+          path: |
+            dist/*.deb
+            dist/*.AppImage
+          if-no-files-found: error
+
+  # Installed on clean systems: the package where it installs, the AppImage
+  # everywhere.
+  try:
+    name: On ${{ matrix.system }}
+    needs: bundle
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ matrix.system }}
+      options: --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["debian:12", "debian:13", "ubuntu:24.04", "fedora:45"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bundles
+          path: bundles
+
+      - name: The Debian package
+        if: ${{ !startsWith(matrix.system, 'fedora') }}
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get -qq update
+          apt-get -qq install -y --no-install-recommends ./bundles/*.deb >/dev/null
+          apt-get -qq install -y --no-install-recommends dbus gnome-keyring util-linux >/dev/null
+          useradd -m tester
+          runuser -u tester -- dbus-run-session -- bash apps/qt/tests/smoke-linux.sh privatedrive /usr/lib/privatedrive
+          apt-get -qq remove -y privatedrive >/dev/null
+          test ! -e /usr/lib/privatedrive
+
+      - name: The AppImage
+        run: |
+          if command -v dnf >/dev/null; then
+            dnf -y -q install dbus-daemon gnome-keyring util-linux fuse3 findutils \
+              libglvnd-glx libglvnd-egl fontconfig libX11-xcb libwayland-client libwayland-cursor libwayland-egl pulseaudio-libs >/dev/null
+            useradd -m tester
+          else
+            apt-get -qq install -y --no-install-recommends fuse3 >/dev/null
+          fi
+          chmod 0755 bundles/*.AppImage
+          runuser -u tester -- dbus-run-session -- bash apps/qt/tests/smoke-linux.sh "$PWD"/bundles/*.AppImage

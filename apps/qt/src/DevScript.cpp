@@ -44,6 +44,7 @@
 //                                 note~text, nonote, status~text,
 //                                 view=list|icons, inspector=shown|hidden,
 //                                 preview=shown|hidden, sheet~text, nosheet,
+//                                 kinds=drawn (file kinds' icons),
 //                                 nopicture, noplayer (Quick Preview
 //                                 holds none),
 //                                 menuitem=<title>, nomenuitem=<title> (in
@@ -843,6 +844,14 @@ bool MainWindow::check(const QString &what) {
 	} else if (key == "terminal" || key == "noterminal") {
 		actual = m_terminal->isVisible() ? m_terminal->view()->screenText().simplified() : QStringLiteral("(no terminal)");
 		pass = key == "noterminal" ? !m_terminal->isVisible() : m_terminal->isVisible() && actual.contains(value);
+	} else if (key == "kinds") {
+		// kinds=drawn: every file kind's icon can be read (they're WebP,
+		// which Qt reads with a plugin a system may not have).
+		QStringList unread;
+		for (const QString &name : QDir(":/kinds").entryList(QDir::Files))
+			if (QImage(":/kinds/" + name).isNull()) unread << name;
+		actual = unread.isEmpty() && !QDir(":/kinds").isEmpty() ? "drawn" : "unread: " + unread.join(", ");
+		pass = actual == value;
 	} else if (key == "noplayer") {
 		// Quick Preview's film player is gone (a moment after it closed).
 		actual = m_preview->holdsPlayer() ? "a player" : "none";

@@ -35,9 +35,11 @@ RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$repo=. --remap-path-prefix=$HOME=
 cp target/release/sd-containers "$out/"
 
 echo "== App (Qt)"
-cmake -S apps/qt -B target/qt-linux -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null
-cmake --build target/qt-linux
-cp target/qt-linux/privatedrive-qt "$out/privatedrive"
+# CMAKE_PREFIX_PATH: another Qt than the system's (build-linux-bundle.sh).
+build="${BUILD_DIR:-target/qt-linux}"
+cmake -S apps/qt -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null
+cmake --build "$build"
+cp "$build/privatedrive-qt" "$out/privatedrive"
 
 echo "== Package"
 cp LICENSE NOTICE PRIVACY.md "$out/"
@@ -46,7 +48,7 @@ PrivateDrive for Linux
 
 Needs the system's Qt 6 libraries. On Fedora:
 
-  sudo dnf install qt6-qtbase qt6-qtsvg qt6-qtmultimedia qt6-qtpdf
+  sudo dnf install qt6-qtbase qt6-qtsvg qt6-qtimageformats qt6-qtmultimedia qt6-qtpdf
 
 Then run ./privatedrive from this folder: its service, container helper
 and rclone are found beside it.
