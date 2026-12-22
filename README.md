@@ -23,6 +23,22 @@ learns about your files to itself.
 
 See [PRIVACY.md](PRIVACY.md).
 
+## Download
+
+From [Releases](https://github.com/jdmc43/privatedrive-qt/releases). This is a
+beta: keep another copy of anything you put in it.
+
+**Fedora (x86_64).** Take the package for your version, then:
+
+```sh
+sudo dnf install qt6-qtbase qt6-qtsvg qt6-qtmultimedia qt6-qtpdf
+tar -xzf privatedrive-*.tar.gz
+privatedrive/privatedrive
+```
+
+**macOS.** Apple Silicon, macOS 14 or later: open the disk image and drag
+PrivateDrive to Applications.
+
 ## How it's made
 
 | Part | What it is |
