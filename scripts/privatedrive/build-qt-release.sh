@@ -45,7 +45,7 @@ cargo build --release --locked --bin sd-containers --bin sd-private-terminal
 CARGO_TARGET_DIR="$build/vault-shell" cargo build --release --locked --manifest-path crates/vault-shell/Cargo.toml
 unset CARGO_TARGET_DIR
 echo "== Service (Go)"
-(cd service && go build -trimpath -ldflags "-s -w" -o "$build/sd-daemon" .)
+(cd service && go build -trimpath -buildvcs=false -ldflags "-s -w" -o "$build/sd-daemon" .)
 scripts/privatedrive/fetch-rclone.sh "$triple" >/dev/null
 scripts/privatedrive/fetch-toolbox.sh "$triple" >/dev/null
 scripts/privatedrive/fetch-wasm-tools.sh >/dev/null

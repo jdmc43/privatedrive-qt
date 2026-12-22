@@ -23,7 +23,7 @@ rm -rf "$out"
 mkdir -p "$out"
 
 echo "== Service (Go)"
-(cd service && go vet ./... && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$out/sd-daemon" .)
+(cd service && go vet ./... && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w" -o "$out/sd-daemon" .)
 
 echo "== rclone (patched)"
 scripts/privatedrive/fetch-rclone.sh "$triple" >/dev/null

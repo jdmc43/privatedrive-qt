@@ -14,7 +14,7 @@ triple="$(rustc -vV | sed -n 's/^host: //p')"
 # The service (Go, service/) and the container helper (Rust); the app runs
 # the service as sd-daemon, and the service finds the helper and rclone
 # beside it.
-(cd service && go build -trimpath -o ../target/debug/sd-daemon-go .)
+(cd service && go build -trimpath -buildvcs=false -o ../target/debug/sd-daemon-go .)
 cargo build --bin sd-private-terminal --bin sd-containers
 scripts/privatedrive/dev-sign.sh target/debug/sd-daemon-go target/debug/sd-containers
 mkdir -p target/release

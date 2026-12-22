@@ -53,7 +53,7 @@ jobs:
 
       - name: Test build
         run: |
-          (cd service && go build -trimpath -o ../target/debug/sd-daemon .)
+          (cd service && go build -trimpath -buildvcs=false -o ../target/debug/sd-daemon .)
           cargo build --locked --bin sd-containers
           # The suite's VeraCrypt container is made by this (no veracrypt here).
           cargo build --locked --release -p sd-veracrypt --example create
